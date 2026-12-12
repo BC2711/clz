@@ -1,0 +1,90 @@
+from datetime import datetime
+from uuid import UUID
+
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
+
+
+class LoginRequest(BaseModel):
+    username: str = Field(min_length=1, max_length=100)
+    password: SecretStr = Field(max_length=256)
+
+
+class TokenResponse(BaseModel):
+    access_token: str
+    token_type: str = "bearer"
+    expires_at: datetime
+
+
+class ChangePasswordRequest(BaseModel):
+    current_password: SecretStr = Field(max_length=256)
+    new_password: SecretStr = Field(min_length=12, max_length=128)
+
+
+class ResetPasswordRequest(BaseModel):
+    new_password: SecretStr = Field(min_length=12, max_length=128)
+
+
+class UserActivationRequest(BaseModel):
+    is_active: bool
+
+
+class ReplaceRolesRequest(BaseModel):
+    role_codes: list[str] = Field(max_length=20)
+
+
+class ReplaceDepartmentsRequest(BaseModel):
+    department_ids: list[UUID] = Field(max_length=100)
+
+
+class CreateUserRequest(BaseModel):
+    username: str = Field(min_length=1, max_length=100)
+    email: str | None = Field(default=None, max_length=320)
+    display_name: str = Field(min_length=1, max_length=200)
+    password: SecretStr = Field(min_length=12, max_length=128)
+    role_codes: list[str] = Field(default_factory=list, max_length=20)
+    department_ids: list[UUID] = Field(default_factory=list, max_length=100)
+
+    @field_validator("username", "display_name")
+    @classmethod
+    def reject_blank_values(cls, value: str) -> str:
+        normalized = value.strip()
+        if not normalized:
+            raise ValueError("This value must not be blank.")
+        return normalized
+
+    @field_validator("email")
+    @classmethod
+    def normalize_email(cls, value: str | None) -> str | None:
+        normalized = value.strip() if value else None
+        return normalized or None
+
+
+class UserResponse(BaseModel):
+    id: UUID
+    username: str
+    email: str | None
+    display_name: str
+    is_active: bool
+    role_codes: list[str]
+    permissions: list[str]
+    department_ids: list[UUID]
+
+
+class AdminUserResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    username: str
+    email: str | None
+    display_name: str
+    is_active: bool
+
+
+class DepartmentResponse(BaseModel):
+    id: UUID
+    code: str
+    name: str
+
+
+class ActionResponse(BaseModel):
+    status: str

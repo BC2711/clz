@@ -1,0 +1,80 @@
+@import "tailwindcss";
+@import "./App.css";
+
+@theme {
+  --color-forest-50: #f0f6f1;
+  --color-forest-100: #deebe0;
+  --color-forest-600: #39744c;
+  --color-forest-700: #285d3c;
+  --color-forest-800: #1d472f;
+  --color-forest-900: #173a28;
+  --font-sans: "Inter", "Segoe UI", sans-serif;
+}
+
+:root {
+  font-family: var(--font-sans);
+  color: #202a23;
+  background: #f7f8f6;
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  font-optical-sizing: auto;
+  font-weight: 400;
+
+  --forest-950: #132f22;
+  --forest-900: #173a28;
+  --forest-800: #1d472f;
+  --forest-700: #285d3c;
+  --forest-100: #deebe0;
+  --text-primary: #202a23;
+  --text-secondary: #68736b;
+  --text-muted: #8b948e;
+  --border: #e7ebe7;
+  --surface: #ffffff;
+  --canvas: #f7f8f6;
+  --success: #34845a;
+  --warning: #ba7a22;
+  --danger: #be5148;
+  --shadow-sm: 0 1px 2px rgb(22 48 32 / 5%);
+  --shadow-md: 0 8px 24px rgb(22 48 32 / 9%);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  min-height: 100vh;
+  margin: 0;
+}
+
+button,
+input {
+  font: inherit;
+}
+
+button {
+  cursor: pointer;
+}
+
+button:focus-visible,
+a:focus-visible,
+input:focus-visible {
+  outline: 3px solid rgb(89 154 107 / 45%);
+  outline-offset: 2px;
+}
+
+a {
+  color: inherit;
+  text-decoration: none;
+}
+
+#root {
+  min-height: 100vh;
+}
+
+::selection {
+  color: #fff;
+  background: var(--forest-700);
+}
