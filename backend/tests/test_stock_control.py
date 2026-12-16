@@ -290,6 +290,15 @@ def test_stocktake_counts_are_blind_until_verification_and_never_adjust_stock() 
         actor=actor,
         remote_address=None,
     )
+    with pytest.raises(HTTPException) as incomplete_verification:
+        close_stocktake(
+            session,
+            stocktake_id=stocktake.id,
+            actor=actor,
+            remote_address=None,
+        )
+    assert incomplete_verification.value.status_code == 409
+    assert incomplete_verification.value.detail["code"] == "VERIFICATIONS_INCOMPLETE"
     verified = record_verification_count(
         session,
         stocktake_id=stocktake.id,

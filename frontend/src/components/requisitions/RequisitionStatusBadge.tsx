@@ -9,6 +9,7 @@ const toneByStatus: Record<RequisitionStatus, string> = {
   'Partially Issued': 'amber',
   Issued: 'green',
   Completed: 'green',
+  Cancelled: 'neutral',
 }
 
 export function RequisitionStatusBadge({

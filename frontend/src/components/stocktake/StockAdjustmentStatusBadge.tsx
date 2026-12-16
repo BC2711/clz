@@ -1,8 +1,9 @@
-import { CircleCheck, Clock3, FileEdit, ShieldCheck, XCircle } from 'lucide-react'
-import type { AdjustmentStatus } from '../../data/mockStockControls'
+import { CircleCheck, Clock3, ShieldCheck, XCircle } from 'lucide-react'
+import type { StockAdjustmentRecord } from '../../services/api/stockControl'
+
+type AdjustmentStatus = StockAdjustmentRecord['status']
 
 const statusClass: Record<AdjustmentStatus, string> = {
-  Draft: 'draft',
   'Pending Approval': 'pending',
   Approved: 'approved',
   Rejected: 'rejected',
@@ -10,12 +11,11 @@ const statusClass: Record<AdjustmentStatus, string> = {
 }
 
 const statusIcon = {
-  Draft: FileEdit,
   'Pending Approval': Clock3,
   Approved: ShieldCheck,
   Rejected: XCircle,
   Posted: CircleCheck,
-} satisfies Record<AdjustmentStatus, typeof FileEdit>
+} satisfies Record<AdjustmentStatus, typeof Clock3>
 
 export function StockAdjustmentStatusBadge({
   status,

@@ -1,16 +1,16 @@
-import { lazy } from 'react'
+import { lazy, Suspense } from 'react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom'
+import { ProtectedRoute } from './components/auth/ProtectedRoute'
 import { AppLayout } from './components/layout/AppLayout'
-import { AdminProvider } from './context/AdminContext'
+import { PageState } from './components/ui/PageState'
+import { AuthProvider } from './context/AuthContext'
 import { DemoRoleProvider } from './context/DemoRoleContext'
 import { InventoryProvider } from './context/InventoryContext'
 import { ProcurementProvider } from './context/ProcurementContext'
-import { QuarantineProvider } from './context/QuarantineContext'
 import { RequisitionProvider } from './context/RequisitionContext'
 import { StockAdjustmentProvider } from './context/StockAdjustmentContext'
 import { StocktakeProvider } from './context/StocktakeContext'
-import { StockTransactionsProvider } from './context/StockTransactionsContext'
 import { modules } from './data/navigation'
 
 const DashboardPage = lazy(() =>
@@ -158,6 +158,16 @@ const PurchaseOrderDetailPage = lazy(() =>
     default: page.PurchaseOrderDetailPage,
   })),
 )
+const PurchaseOrderCreatePage = lazy(() =>
+  import('./pages/procurement/PurchaseOrderCreatePage').then((page) => ({
+    default: page.PurchaseOrderCreatePage,
+  })),
+)
+const SuppliersPage = lazy(() =>
+  import('./pages/procurement/SuppliersPage').then((page) => ({
+    default: page.SuppliersPage,
+  })),
+)
 const QuarantineDisposalPage = lazy(() =>
   import('./pages/quarantine/QuarantineDisposalPage').then((page) => ({
     default: page.QuarantineDisposalPage,
@@ -188,6 +198,11 @@ const AdminPage = lazy(() =>
     default: page.AdminPage,
   })),
 )
+const LoginPage = lazy(() =>
+  import('./pages/LoginPage').then((page) => ({
+    default: page.LoginPage,
+  })),
+)
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -202,175 +217,186 @@ function App() {
   return (
     <QueryClientProvider client={queryClient}>
       <BrowserRouter>
-        <DemoRoleProvider>
-          <InventoryProvider>
-            <StocktakeProvider>
-              <StockAdjustmentProvider>
-                <StockTransactionsProvider>
+        <AuthProvider>
+          <DemoRoleProvider>
+            <InventoryProvider>
+              <StocktakeProvider>
+                <StockAdjustmentProvider>
                   <RequisitionProvider>
-                    <ProcurementProvider>
-                      <QuarantineProvider>
-                        <AdminProvider>
-                          <Routes>
-                          <Route element={<AppLayout />}>
-                            <Route index element={<DashboardPage />} />
-                            <Route path="/reports" element={<ReportsPage />} />
-                            <Route path="/reports/:reportId" element={<ReportDetailPage />} />
-                            <Route path="/users" element={<AdminPage />} />
-                            <Route path="/departments" element={<AdminPage />} />
-                            <Route path="/roles" element={<AdminPage />} />
-                            <Route path="/permissions" element={<AdminPage />} />
-                            <Route path="/stores" element={<AdminPage />} />
-                            <Route path="/categories" element={<AdminPage />} />
-                            <Route path="/units" element={<AdminPage />} />
-                            <Route path="/bin-locations" element={<AdminPage />} />
-                            <Route path="/settings" element={<AdminPage />} />
-                            <Route path="/audit-logs" element={<AdminPage />} />
-                            <Route path="/backups" element={<AdminPage />} />
-                            <Route path="/low-stock" element={<LowStockPage />} />
-                            <Route
-                              path="/purchase-requests"
-                              element={<PurchaseRequestsPage />}
-                            />
-                            <Route
-                              path="/purchase-requests/new"
-                              element={<PurchaseRequestCreatePage />}
-                            />
-                            <Route
-                              path="/purchase-requests/:purchaseRequestId/finance-review"
-                              element={<PurchaseRequestFinanceReviewPage />}
-                            />
-                            <Route
-                              path="/purchase-requests/:purchaseRequestId"
-                              element={<PurchaseRequestDetailPage />}
-                            />
-                            <Route path="/purchase-orders" element={<PurchaseOrdersPage />} />
-                            <Route
-                              path="/purchase-orders/:purchaseOrderId"
-                              element={<PurchaseOrderDetailPage />}
-                            />
-                            <Route
-                              path="/quarantine-disposal"
-                              element={<QuarantineDisposalPage />}
-                            />
-                            <Route
-                              path="/quarantine-disposal/new"
-                              element={<QuarantineCreatePage />}
-                            />
-                            <Route
-                              path="/quarantine-disposal/:recordId"
-                              element={<QuarantineDetailPage />}
-                            />
-                            <Route path="/inventory" element={<InventoryListPage />} />
-                            <Route path="/inventory/new" element={<InventoryFormPage />} />
-                            <Route
-                              path="/inventory/:itemId/edit"
-                              element={<InventoryFormPage />}
-                            />
-                            <Route
-                              path="/inventory/:itemId"
-                              element={<InventoryDetailPage />}
-                            />
-                            <Route path="/requisitions" element={<RequisitionsPage />} />
-                            <Route
-                              path="/procurement-approvals"
-                              element={<ProcurementApprovalsPage />}
-                            />
-                            <Route path="/stock-issuing" element={<StockIssuingPage />} />
-                            <Route path="/goods-receiving" element={<GoodsReceivingPage />} />
-                            <Route path="/stock-returns" element={<StockReturnsPage />} />
-                            <Route path="/stock-transfers" element={<StockTransfersPage />} />
-                            <Route path="/stocktakes" element={<StocktakeListPage />} />
-                            <Route
-                              path="/stocktakes/new"
-                              element={<StocktakeCreatePage />}
-                            />
-                            <Route
-                              path="/stocktakes/:stocktakeId"
-                              element={<StocktakeSessionPage />}
-                            />
-                            <Route
-                              path="/stocktakes/:stocktakeId/blind-count"
-                              element={<BlindStocktakePage />}
-                            />
-                            <Route
-                              path="/stocktakes/:stocktakeId/verify"
-                              element={<StocktakeVerificationPage />}
-                            />
-                            <Route
-                              path="/stocktakes/:stocktakeId/report"
-                              element={<StocktakeReportPage />}
-                            />
-                            <Route
-                              path="/stock-adjustments"
-                              element={<StockAdjustmentsPage />}
-                            />
-                            <Route
-                              path="/stock-adjustments/new"
-                              element={<StockAdjustmentCreatePage />}
-                            />
-                            <Route
-                              path="/stock-adjustments/review"
-                              element={<StockAdjustmentReviewPage />}
-                            />
-                            <Route
-                              path="/stock-adjustments/approvals"
-                              element={<StockAdjustmentApprovalsPage />}
-                            />
-                            <Route
-                              path="/stock-adjustments/history"
-                              element={<StockAdjustmentHistoryPage />}
-                            />
-                            {modules
-                              .filter(
-                                (module) =>
-                                  ![
-                                    '/inventory',
-                                    '/requisitions',
-                                    '/procurement-approvals',
-                                    '/stock-issuing',
-                                    '/goods-receiving',
-                                    '/stock-returns',
-                                    '/stock-transfers',
-                                    '/stocktakes',
-                                    '/stock-adjustments',
-                                    '/low-stock',
-                                    '/purchase-requests',
-                                    '/purchase-orders',
-                                    '/quarantine-disposal',
-                                    '/reports',
-                                    '/users',
-                                    '/departments',
-                                    '/roles',
-                                    '/permissions',
-                                    '/stores',
-                                    '/categories',
-                                    '/units',
-                                    '/bin-locations',
-                                    '/settings',
-                                    '/audit-logs',
-                                    '/backups',
-                                  ].includes(module.path),
-                              )
-                              .map((module) => (
-                                <Route
-                                  key={module.path}
-                                  path={module.path}
-                                  element={<ModulePage module={module} />}
-                                />
-                              ))}
-                            <Route path="*" element={<Navigate to="/" replace />} />
-                          </Route>
-                          </Routes>
-                        </AdminProvider>
-                      </QuarantineProvider>
-                    </ProcurementProvider>
+                      <ProcurementProvider>
+                        <Routes>
+                              <Route
+                                path="/login"
+                                element={
+                                  <Suspense fallback={<PageState kind="loading" />}>
+                                    <LoginPage />
+                                  </Suspense>
+                                }
+                              />
+                              <Route element={<ProtectedRoute />}>
+                                <Route element={<AppLayout />}>
+                                  <Route index element={<DashboardPage />} />
+                                  <Route path="/reports" element={<ReportsPage />} />
+                                  <Route path="/reports/:reportId" element={<ReportDetailPage />} />
+                                  <Route path="/users" element={<AdminPage />} />
+                                  <Route path="/departments" element={<AdminPage />} />
+                                  <Route path="/roles" element={<AdminPage />} />
+                                  <Route path="/permissions" element={<AdminPage />} />
+                                  <Route path="/stores" element={<AdminPage />} />
+                                  <Route path="/categories" element={<AdminPage />} />
+                                  <Route path="/units" element={<AdminPage />} />
+                                  <Route path="/bin-locations" element={<AdminPage />} />
+                                  <Route path="/settings" element={<AdminPage />} />
+                                  <Route path="/audit-logs" element={<AdminPage />} />
+                                  <Route path="/backups" element={<AdminPage />} />
+                                  <Route path="/low-stock" element={<LowStockPage />} />
+                                  <Route path="/suppliers" element={<SuppliersPage />} />
+                                  <Route
+                                    path="/purchase-requests"
+                                    element={<PurchaseRequestsPage />}
+                                  />
+                                  <Route
+                                    path="/purchase-requests/new"
+                                    element={<PurchaseRequestCreatePage />}
+                                  />
+                                  <Route
+                                    path="/purchase-requests/:purchaseRequestId/finance-review"
+                                    element={<PurchaseRequestFinanceReviewPage />}
+                                  />
+                                  <Route
+                                    path="/purchase-requests/:purchaseRequestId"
+                                    element={<PurchaseRequestDetailPage />}
+                                  />
+                                  <Route path="/purchase-orders" element={<PurchaseOrdersPage />} />
+                                  <Route
+                                    path="/purchase-orders/new"
+                                    element={<PurchaseOrderCreatePage />}
+                                  />
+                                  <Route
+                                    path="/purchase-orders/:purchaseOrderId"
+                                    element={<PurchaseOrderDetailPage />}
+                                  />
+                                  <Route
+                                    path="/quarantine-disposal"
+                                    element={<QuarantineDisposalPage />}
+                                  />
+                                  <Route
+                                    path="/quarantine-disposal/new"
+                                    element={<QuarantineCreatePage />}
+                                  />
+                                  <Route
+                                    path="/quarantine-disposal/:recordId"
+                                    element={<QuarantineDetailPage />}
+                                  />
+                                  <Route path="/inventory" element={<InventoryListPage />} />
+                                  <Route path="/inventory/new" element={<InventoryFormPage />} />
+                                  <Route
+                                    path="/inventory/:itemId/edit"
+                                    element={<InventoryFormPage />}
+                                  />
+                                  <Route
+                                    path="/inventory/:itemId"
+                                    element={<InventoryDetailPage />}
+                                  />
+                                  <Route path="/requisitions" element={<RequisitionsPage />} />
+                                  <Route
+                                    path="/procurement-approvals"
+                                    element={<ProcurementApprovalsPage />}
+                                  />
+                                  <Route path="/stock-issuing" element={<StockIssuingPage />} />
+                                  <Route path="/goods-receiving" element={<GoodsReceivingPage />} />
+                                  <Route path="/stock-returns" element={<StockReturnsPage />} />
+                                  <Route path="/stock-transfers" element={<StockTransfersPage />} />
+                                  <Route path="/stocktakes" element={<StocktakeListPage />} />
+                                  <Route
+                                    path="/stocktakes/new"
+                                    element={<StocktakeCreatePage />}
+                                  />
+                                  <Route
+                                    path="/stocktakes/:stocktakeId"
+                                    element={<StocktakeSessionPage />}
+                                  />
+                                  <Route
+                                    path="/stocktakes/:stocktakeId/blind-count"
+                                    element={<BlindStocktakePage />}
+                                  />
+                                  <Route
+                                    path="/stocktakes/:stocktakeId/verify"
+                                    element={<StocktakeVerificationPage />}
+                                  />
+                                  <Route
+                                    path="/stocktakes/:stocktakeId/report"
+                                    element={<StocktakeReportPage />}
+                                  />
+                                  <Route
+                                    path="/stock-adjustments"
+                                    element={<StockAdjustmentsPage />}
+                                  />
+                                  <Route
+                                    path="/stock-adjustments/new"
+                                    element={<StockAdjustmentCreatePage />}
+                                  />
+                                  <Route
+                                    path="/stock-adjustments/review"
+                                    element={<StockAdjustmentReviewPage />}
+                                  />
+                                  <Route
+                                    path="/stock-adjustments/approvals"
+                                    element={<StockAdjustmentApprovalsPage />}
+                                  />
+                                  <Route
+                                    path="/stock-adjustments/history"
+                                    element={<StockAdjustmentHistoryPage />}
+                                  />
+                                  {modules
+                                    .filter(
+                                      (module) =>
+                                        ![
+                                          '/inventory',
+                                          '/requisitions',
+                                          '/procurement-approvals',
+                                          '/stock-issuing',
+                                          '/goods-receiving',
+                                          '/stock-returns',
+                                          '/stock-transfers',
+                                          '/stocktakes',
+                                          '/stock-adjustments',
+                                          '/low-stock',
+                                          '/purchase-requests',
+                                          '/purchase-orders',
+                                          '/quarantine-disposal',
+                                          '/reports',
+                                          '/users',
+                                          '/departments',
+                                          '/roles',
+                                          '/permissions',
+                                          '/stores',
+                                          '/categories',
+                                          '/units',
+                                          '/bin-locations',
+                                          '/settings',
+                                          '/audit-logs',
+                                          '/backups',
+                                        ].includes(module.path),
+                                    )
+                                    .map((module) => (
+                                      <Route
+                                        key={module.path}
+                                        path={module.path}
+                                        element={<ModulePage module={module} />}
+                                      />
+                                    ))}
+                                  <Route path="*" element={<Navigate to="/" replace />} />
+                                </Route>
+                              </Route>
+                        </Routes>
+                      </ProcurementProvider>
                   </RequisitionProvider>
-                </StockTransactionsProvider>
-              </StockAdjustmentProvider>
-            </StocktakeProvider>
-          </InventoryProvider>
-        </DemoRoleProvider>
+                </StockAdjustmentProvider>
+              </StocktakeProvider>
+            </InventoryProvider>
+          </DemoRoleProvider>
+        </AuthProvider>
       </BrowserRouter>
     </QueryClientProvider>
   )

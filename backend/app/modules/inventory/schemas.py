@@ -191,12 +191,14 @@ class StoreResponse(BaseModel):
 class BinLocationCreate(BaseModel):
     code: str = Field(min_length=1, max_length=100)
     name: str | None = Field(default=None, max_length=200)
+    is_quarantine: bool = False
 
 
 class BinLocationUpdate(BaseModel):
     code: str | None = Field(default=None, min_length=1, max_length=100)
     name: str | None = Field(default=None, max_length=200)
     is_active: bool | None = None
+    is_quarantine: bool | None = None
 
 
 class BinLocationResponse(BaseModel):
@@ -207,6 +209,7 @@ class BinLocationResponse(BaseModel):
     code: str
     name: str | None
     is_active: bool
+    is_quarantine: bool
     created_at: datetime
     updated_at: datetime
 

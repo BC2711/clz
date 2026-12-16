@@ -11,6 +11,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.db.model_base import AuditedEntity
+from app.modules.disposal.models import QuarantineRecord
 from app.modules.identity.service import record_audit_event
 from app.modules.inventory.models import (
     BinLocation,
@@ -330,7 +331,11 @@ def _create_catalog_record(
         entity_id=entity.id,
         actor_id=actor_id,
         remote_address=remote_address,
-        after={"code": entity.code, "name": getattr(entity, "name", None)},
+        after={
+            "code": entity.code,
+            "name": getattr(entity, "name", None),
+            "is_quarantine": getattr(entity, "is_quarantine", None),
+        },
     )
     _commit_or_conflict(session, "The inventory record could not be saved.")
     return entity
@@ -413,7 +418,7 @@ def _update_catalog_record(
         Category: ("code", "name", "is_active"),
         Unit: ("code", "name", "is_active"),
         Store: ("code", "name", "is_active"),
-        BinLocation: ("code", "is_active"),
+        BinLocation: ("code", "is_active", "is_quarantine"),
     }[model]
     for required_field in required_fields:
         if required_field in data and data[required_field] is None:
@@ -424,6 +429,19 @@ def _update_catalog_record(
         _validate_category_parent(session, category_id=entity_id, parent_id=data["parent_id"])
     if model is BinLocation and data.get("code") is not None:
         _validate_convention_value(session, field="bin_location_pattern", value=data["code"])
+    if model is BinLocation and data.get("is_quarantine") is False:
+        remaining_quarantined = session.scalar(
+            select(QuarantineRecord.id)
+            .where(
+                QuarantineRecord.bin_location_id == entity_id,
+                QuarantineRecord.quantity_disposed < QuarantineRecord.quantity_quarantined,
+            )
+            .limit(1)
+        )
+        if remaining_quarantined is not None:
+            raise InvalidInventoryDataError(
+                "A bin with remaining quarantined stock cannot be changed to a regular bin."
+            )
     before = {key: getattr(entity, key) for key in data}
     for key, value in data.items():
         setattr(entity, key, value)
@@ -568,6 +586,8 @@ def list_items(
     active_only: bool,
     offset: int,
     limit: int,
+    sort_by: str = "part_number",
+    sort_order: str = "asc",
 ) -> tuple[list[tuple[Item, Decimal, StockStatus]], int]:
     balances = select(
         StockBalance.item_id.label("item_id"),
@@ -577,14 +597,15 @@ def list_items(
         balances = balances.where(StockBalance.store_id == store_id)
     balance_subquery = balances.subquery()
     quantity = func.coalesce(balance_subquery.c.total_quantity, Decimal("0"))
+    status_expression = case(
+        (quantity <= 0, StockStatus.OUT_OF_STOCK.value),
+        (quantity <= Item.minimum_stock_level, StockStatus.LOW_STOCK.value),
+        else_=StockStatus.IN_STOCK.value,
+    )
     computed_status = select(
         Item,
         quantity.label("quantity_on_hand"),
-        case(
-            (quantity <= 0, StockStatus.OUT_OF_STOCK.value),
-            (quantity <= Item.minimum_stock_level, StockStatus.LOW_STOCK.value),
-            else_=StockStatus.IN_STOCK.value,
-        ).label("stock_status"),
+        status_expression.label("stock_status"),
     ).outerjoin(balance_subquery, balance_subquery.c.item_id == Item.id)
     filters = []
     if active_only:
@@ -618,8 +639,23 @@ def list_items(
         computed_status = computed_status.where(*filters)
         count_query = count_query.where(*filters)
     total = int(session.scalar(count_query) or 0)
+    sort_fields = {
+        "part_number": Item.part_number,
+        "name": Item.name,
+        "quantity_on_hand": quantity,
+        "minimum_stock_level": Item.minimum_stock_level,
+        "maximum_stock_level": Item.maximum_stock_level,
+        "expiry_date": Item.expiry_date,
+        "stock_status": status_expression,
+    }
+    sort_expression = sort_fields[sort_by]
+    ordered_sort = (
+        sort_expression.asc().nulls_last()
+        if sort_order == "asc"
+        else sort_expression.desc().nulls_last()
+    )
     rows = session.execute(
-        computed_status.order_by(Item.part_number).offset(offset).limit(limit)
+        computed_status.order_by(ordered_sort, Item.part_number).offset(offset).limit(limit)
     ).all()
     return [(row[0], row[1], StockStatus(row[2])) for row in rows], total
 

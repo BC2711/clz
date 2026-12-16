@@ -1,4 +1,5 @@
 from collections.abc import Iterator
+from datetime import UTC, datetime
 from decimal import Decimal
 from uuid import UUID
 
@@ -146,6 +147,7 @@ def _create_purchase_order(
             reference="PO-WF-001",
             supplier_id=supplier_id,
             status="Approved",
+            ordered_at=datetime.now(UTC),
         )
         session.add(order)
         session.flush()
@@ -199,6 +201,12 @@ def test_receipt_approval_and_partial_issue_are_separate_ledger_workflows(
         item_id=item_id,
         ordered=Decimal("10"),
     )
+    outstanding_orders = client.get(
+        "/api/v1/purchase-orders/outstanding",
+        headers=_headers(stores_token),
+    )
+    assert outstanding_orders.status_code == 200
+    assert any(order["id"] == str(order_id) for order in outstanding_orders.json()["items"])
     grn = client.post(
         "/api/v1/goods-received-notes",
         headers=_headers(stores_token),
@@ -220,11 +228,25 @@ def test_receipt_approval_and_partial_issue_are_separate_ledger_workflows(
     assert grn.status_code == 201
     grn_id = grn.json()["id"]
     assert grn.json()["items"][0]["quantity_accepted"] == "9.000000"
+    assert grn.json()["received_by_display_name"] == "Stores"
+    with Session(engine) as session:
+        assert session.scalar(
+            select(StockBalance.quantity_on_hand).where(
+                StockBalance.item_id == item_id,
+                StockBalance.store_id == refs["store_id"],
+            )
+        ) is None
     confirmed_grn = client.post(
         f"/api/v1/goods-received-notes/{grn_id}/confirm",
         headers=_headers(stores_token),
     )
     assert confirmed_grn.status_code == 200
+    goods_received_report = client.get(
+        "/api/v1/reports/goods-received",
+        headers=_headers(stores_token),
+    )
+    assert goods_received_report.status_code == 200
+    assert goods_received_report.json()["rows"][0]["quantity_accepted"] == "9.000000"
     duplicate_grn_post = client.post(
         f"/api/v1/goods-received-notes/{grn_id}/confirm",
         headers=_headers(stores_token),
@@ -271,6 +293,11 @@ def test_receipt_approval_and_partial_issue_are_separate_ledger_workflows(
     )
     assert approved.status_code == 200
     assert approved.json()["status"] == "Approved"
+    assert approved.json()["requested_by_display_name"] == "Department User"
+    assert approved.json()["department_name"] == "Field Operations"
+    assert approved.json()["items"][0]["item_part_number"] == "WF-001"
+    assert approved.json()["items"][0]["quantity_issued"] == "0.000000"
+    assert approved.json()["latest_approval"]["decision"] == "Approved"
     approvals = client.get(
         f"/api/v1/requisitions/{requisition_id}/approvals",
         headers=_headers(department_token),
@@ -310,6 +337,39 @@ def test_receipt_approval_and_partial_issue_are_separate_ledger_workflows(
     )
     assert posted.status_code == 200
     assert posted.json()["status"] == "Completed"
+    assert posted.json()["issued_by_display_name"] == "Stores"
+    issuing_report = client.get(
+        "/api/v1/reports/stock-issuing",
+        headers=_headers(stores_token),
+    )
+    assert issuing_report.status_code == 200
+    assert issuing_report.json()["rows"][0]["quantity_issued"] == "2.000000"
+    movement_report = client.get(
+        "/api/v1/reports/stock-movements",
+        headers=_headers(stores_token),
+    )
+    assert {row["movement_type"] for row in movement_report.json()["rows"]} >= {
+        "issue",
+        "receipt",
+    }
+    department_report = client.get(
+        "/api/v1/reports/departmental-stock",
+        headers=_headers(stores_token),
+    )
+    assert department_report.status_code == 200
+    assert department_report.json()["rows"][0]["net_movement"] == "2.000000"
+    outstanding_report = client.get(
+        "/api/v1/reports/outstanding-requisitions",
+        headers=_headers(procurement_token),
+    )
+    assert outstanding_report.status_code == 200
+    assert outstanding_report.json()["rows"][0]["status"] == "Partially Issued"
+    decisions_report = client.get(
+        "/api/v1/reports/approved-rejected-requisitions",
+        headers=_headers(procurement_token),
+    )
+    assert decisions_report.status_code == 200
+    assert decisions_report.json()["rows"][0]["decision"] == "Approved"
     repeated_issue_post = client.post(
         f"/api/v1/stock-issues/{issue.json()['id']}/confirm",
         headers=_headers(stores_token),
@@ -319,6 +379,12 @@ def test_receipt_approval_and_partial_issue_are_separate_ledger_workflows(
         requisition = session.get(Requisition, UUID(requisition_id))
         ledger = list(session.scalars(select(StockTransaction)))
         assert requisition is not None and requisition.status == "Partially Issued"
+        assert session.scalar(
+            select(StockBalance.quantity_on_hand).where(
+                StockBalance.item_id == item_id,
+                StockBalance.store_id == refs["store_id"],
+            )
+        ) == Decimal("7")
         issue_transactions = [row for row in ledger if row.movement_type == "issue"]
         assert len(issue_transactions) == 1
         assert issue_transactions[0].quantity_delta == Decimal("-2")

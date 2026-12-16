@@ -1,11 +1,15 @@
-import type { StocktakeStatus } from '../../data/mockStockControls'
+import type { StocktakeRecord } from '../../services/api/stockControl'
 
-export function StocktakeStatusBadge({ status }: { status: StocktakeStatus }) {
+export function StocktakeStatusBadge({
+  status,
+}: {
+  status: StocktakeRecord['status']
+}) {
   const modifier =
     status === 'Completed'
       ? 'complete'
-      : status === 'Verification'
-        ? 'verification'
+      : status === 'Draft'
+        ? 'draft'
         : 'counting'
 
   return (

@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import {
   ArrowDownToLine,
   Eye,
@@ -6,25 +6,43 @@ import {
   Plus,
   Printer,
 } from 'lucide-react'
+import { useQuery } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
 import { InventoryDataTable } from '../../components/inventory/InventoryDataTable'
 import type {
   InventoryColumn,
   InventorySortDirection,
 } from '../../components/inventory/InventoryDataTable'
-import { InventoryFilters } from '../../components/inventory/InventoryFilters'
+import {
+  InventoryFilters,
+  type InventoryFilterOption,
+} from '../../components/inventory/InventoryFilters'
 import { InventoryStatusBadge } from '../../components/inventory/InventoryStatusBadge'
 import { getInventoryStatus } from '../../components/inventory/inventoryStatus'
 import { PageState } from '../../components/ui/PageState'
-import { useDemoRole } from '../../context/useDemoRole'
-import { useInventory } from '../../context/useInventory'
+import { usePermissions } from '../../context/usePermissions'
+import type { InventoryItem } from '../../data/mockInventory'
 import {
-  inventoryCategories,
-  inventoryStores,
-  type InventoryItem,
-} from '../../data/mockInventory'
+  getAllInventoryItems,
+  getAllStockBalances,
+  getInventoryCategories,
+  getInventoryItems,
+  getInventoryStores,
+  getInventoryUnits,
+  type InventoryItemFilters,
+  type InventorySortField,
+} from '../../services/api/inventory'
+import { mapInventoryListEntry } from '../../services/api/inventoryMapper'
 
 const pageSizes = [10, 25, 50]
+const sortFields: Record<string, InventorySortField> = {
+  partNumber: 'part_number',
+  description: 'name',
+  currentQuantity: 'quantity_on_hand',
+  minimumLevel: 'minimum_stock_level',
+  maximumLevel: 'maximum_stock_level',
+  expiryDate: 'expiry_date',
+}
 
 function formatDate(value?: string): string {
   if (!value) return '—'
@@ -36,8 +54,7 @@ function formatDate(value?: string): string {
 }
 
 function escapeCsvValue(value: string | number): string {
-  const text = String(value).replace(/"/g, '""')
-  return `"${text}"`
+  return `"${String(value).replace(/"/g, '""')}"`
 }
 
 function downloadCsv(items: InventoryItem[]) {
@@ -64,7 +81,7 @@ function downloadCsv(items: InventoryItem[]) {
     item.store,
     item.binLocation,
     item.minimumLevel,
-    item.maximumLevel,
+    item.maximumLevel ?? '',
     item.expiryDate ?? '',
     item.supplier ?? '',
     getInventoryStatus(item),
@@ -86,18 +103,130 @@ function downloadCsv(items: InventoryItem[]) {
 }
 
 export function InventoryListPage() {
-  const { items } = useInventory()
-  const { can } = useDemoRole()
+  const { can, hasPermission } = usePermissions()
   const canManageItems = can('inventory:manage')
+  const canReadInventory = hasPermission('inventory:read')
+  const canSearchInventory = hasPermission('inventory:search')
   const [search, setSearch] = useState('')
+  const [debouncedSearch, setDebouncedSearch] = useState('')
   const [category, setCategory] = useState('')
   const [store, setStore] = useState('')
   const [lowStockOnly, setLowStockOnly] = useState(false)
+  const [includeInactive, setIncludeInactive] = useState(false)
   const [sortKey, setSortKey] = useState('partNumber')
   const [sortDirection, setSortDirection] =
     useState<InventorySortDirection>('asc')
   const [page, setPage] = useState(1)
   const [pageSize, setPageSize] = useState(10)
+  const [exportError, setExportError] = useState('')
+  const [isExporting, setIsExporting] = useState(false)
+
+  useEffect(() => {
+    const timeout = window.setTimeout(
+      () => setDebouncedSearch(search.trim()),
+      250,
+    )
+    return () => window.clearTimeout(timeout)
+  }, [search])
+
+  const categoriesQuery = useQuery({
+    queryKey: ['inventory', 'categories'],
+    queryFn: ({ signal }) => getInventoryCategories(false, signal),
+  })
+  const storesQuery = useQuery({
+    queryKey: ['inventory', 'stores'],
+    queryFn: ({ signal }) => getInventoryStores(false, signal),
+  })
+  const unitsQuery = useQuery({
+    queryKey: ['inventory', 'units'],
+    queryFn: ({ signal }) => getInventoryUnits(true, signal),
+  })
+
+  const filters: Omit<InventoryItemFilters, 'offset' | 'limit'> = {
+    search: debouncedSearch || undefined,
+    categoryId: category || undefined,
+    storeId: store || undefined,
+    stockStatus: lowStockOnly ? 'low_stock' : undefined,
+    includeInactive: includeInactive && canManageItems,
+    sortBy: sortFields[sortKey] ?? 'part_number',
+    sortOrder: sortDirection,
+  }
+  const itemsQuery = useQuery({
+    queryKey: ['inventory', 'items', filters, page, pageSize],
+    queryFn: ({ signal }) =>
+      getInventoryItems(
+        {
+          ...filters,
+          offset: (page - 1) * pageSize,
+          limit: pageSize,
+        },
+        signal,
+      ),
+    enabled: canReadInventory || (canSearchInventory && Boolean(debouncedSearch)),
+  })
+  const balancesQuery = useQuery({
+    queryKey: ['inventory', 'balances', 'all'],
+    queryFn: ({ signal }) => getAllStockBalances(signal),
+    enabled:
+      canReadInventory &&
+      Boolean(itemsQuery.data?.items.length),
+  })
+
+  const categories = useMemo(
+    () => categoriesQuery.data ?? [],
+    [categoriesQuery.data],
+  )
+  const stores = useMemo(() => storesQuery.data ?? [], [storesQuery.data])
+  const units = useMemo(() => unitsQuery.data ?? [], [unitsQuery.data])
+  const entries = useMemo(
+    () => itemsQuery.data?.items ?? [],
+    [itemsQuery.data?.items],
+  )
+  const items = useMemo(() => {
+    const mapped = entries.map((entry) =>
+      mapInventoryListEntry(entry, {
+        categories,
+        units,
+        stores,
+        balances: canReadInventory ? balancesQuery.data : undefined,
+      }),
+    )
+    if (canReadInventory || !store) return mapped
+    const selectedStore = stores.find((record) => record.id === store)
+    return mapped.map((item) => ({
+      ...item,
+      store: selectedStore?.name ?? '',
+      binLocation: '',
+    }))
+  }, [
+    entries,
+    categories,
+    units,
+    stores,
+    canReadInventory,
+    balancesQuery.data,
+    store,
+  ])
+  const categoryOptions: InventoryFilterOption[] = categories.map((record) => ({
+    id: record.id,
+    label: record.name,
+  }))
+  const storeOptions: InventoryFilterOption[] = stores.map((record) => ({
+    id: record.id,
+    label: record.name,
+  }))
+  const pageCount = Math.max(
+    1,
+    Math.ceil((itemsQuery.data?.total ?? 0) / pageSize),
+  )
+  const totalItems = itemsQuery.data?.total ?? 0
+  const currentPage = Math.min(page, pageCount)
+  const firstItem = totalItems === 0 ? 0 : (currentPage - 1) * pageSize + 1
+  const lastItem = Math.min(currentPage * pageSize, totalItems)
+
+  useEffect(() => {
+    if (page > pageCount) setPage(pageCount)
+  }, [page, pageCount])
 
   const columns = useMemo<InventoryColumn<InventoryItem>[]>(
     () => [
@@ -122,7 +251,6 @@ export function InventoryListPage() {
       {
         key: 'category',
         label: 'CATEGORY',
-        sortValue: (item) => item.category,
         render: (item) => item.category,
       },
       {
@@ -133,7 +261,8 @@ export function InventoryListPage() {
         render: (item) => (
           <span
             className={
-              item.currentQuantity < item.minimumLevel
+              item.isActive !== false &&
+              item.currentQuantity <= item.minimumLevel
                 ? 'inventory-quantity--low'
                 : ''
             }
@@ -145,20 +274,17 @@ export function InventoryListPage() {
       {
         key: 'unit',
         label: 'UNIT',
-        sortValue: (item) => item.unit,
         render: (item) => item.unit,
       },
       {
         key: 'store',
         label: 'STORE',
-        sortValue: (item) => item.store,
-        render: (item) => item.store,
+        render: (item) => item.store || '—',
       },
       {
         key: 'binLocation',
         label: 'BIN LOCATION',
-        sortValue: (item) => item.binLocation,
-        render: (item) => item.binLocation,
+        render: (item) => item.binLocation || '—',
       },
       {
         key: 'minimumLevel',
@@ -170,9 +296,9 @@ export function InventoryListPage() {
       {
         key: 'maximumLevel',
         label: 'MAX',
-        sortValue: (item) => item.maximumLevel,
+        sortValue: (item) => item.maximumLevel ?? Number.NEGATIVE_INFINITY,
         className: 'inventory-table__numeric',
-        render: (item) => item.maximumLevel.toLocaleString(),
+        render: (item) => item.maximumLevel?.toLocaleString() ?? 'Not set',
       },
       {
         key: 'expiryDate',
@@ -214,49 +340,8 @@ export function InventoryListPage() {
     [canManageItems],
   )
 
-  const filteredItems = useMemo(() => {
-    const query = search.trim().toLocaleLowerCase()
-    return items.filter((item) => {
-      const matchesSearch =
-        !query ||
-        item.partNumber.toLocaleLowerCase().includes(query) ||
-        item.description.toLocaleLowerCase().includes(query)
-      const matchesCategory = !category || item.category === category
-      const matchesStore = !store || item.store === store
-      const matchesStock =
-        !lowStockOnly || getInventoryStatus(item) !== 'In stock'
-      return matchesSearch && matchesCategory && matchesStore && matchesStock
-    })
-  }, [items, search, category, store, lowStockOnly])
-
-  const sortedItems = useMemo(() => {
-    const column = columns.find((item) => item.key === sortKey)
-    const getSortValue = column?.sortValue
-    if (!getSortValue) return filteredItems
-
-    return [...filteredItems].sort((left, right) => {
-      const leftValue = getSortValue(left)
-      const rightValue = getSortValue(right)
-      const result =
-        typeof leftValue === 'number' && typeof rightValue === 'number'
-          ? leftValue - rightValue
-          : String(leftValue).localeCompare(String(rightValue))
-      return sortDirection === 'asc' ? result : -result
-    })
-  }, [columns, filteredItems, sortDirection, sortKey])
-
-  const pageCount = Math.max(1, Math.ceil(sortedItems.length / pageSize))
-  const currentPage = Math.min(page, pageCount)
-  const visibleItems = sortedItems.slice(
-    (currentPage - 1) * pageSize,
-    currentPage * pageSize,
-  )
-  const firstItem =
-    sortedItems.length === 0 ? 0 : (currentPage - 1) * pageSize + 1
-  const lastItem = Math.min(currentPage * pageSize, sortedItems.length)
-
   const handleSort = (column: InventoryColumn<InventoryItem>) => {
-    if (!column.sortValue) return
+    if (!sortFields[column.key]) return
     setPage(1)
     if (sortKey === column.key) {
       setSortDirection((current) => current === 'asc' ? 'desc' : 'asc')
@@ -272,12 +357,34 @@ export function InventoryListPage() {
     setCategory('')
     setStore('')
     setLowStockOnly(false)
+    setIncludeInactive(false)
   }
 
-  const handlePageSizeChange = (nextPageSize: number) => {
-    setPage(1)
-    setPageSize(nextPageSize)
+  const handleExport = async () => {
+    setIsExporting(true)
+    setExportError('')
+    try {
+      const entries = await getAllInventoryItems(filters)
+      const exportItems = entries.map((entry) =>
+        mapInventoryListEntry(entry, {
+          categories,
+          units,
+          stores,
+          balances: canReadInventory ? balancesQuery.data : undefined,
+        }),
+      )
+      downloadCsv(exportItems)
+    } catch (error) {
+      setExportError(
+        error instanceof Error ? error.message : 'The inventory export failed.',
+      )
+    } finally {
+      setIsExporting(false)
+    }
   }
+
+  const catalogError =
+    categoriesQuery.error ?? storesQuery.error ?? unitsQuery.error
 
   return (
     <div className="page inventory-page">
@@ -291,9 +398,11 @@ export function InventoryListPage() {
           <button
             className="inventory-button inventory-button--secondary"
             type="button"
-            onClick={() => downloadCsv(sortedItems)}
+            onClick={() => void handleExport()}
+            disabled={isExporting || (!canReadInventory && !debouncedSearch)}
           >
-            <ArrowDownToLine size={16} /> Export CSV
+            <ArrowDownToLine size={16} />
+            {isExporting ? 'Exporting…' : 'Export CSV'}
           </button>
           <button
             className="inventory-button inventory-button--secondary inventory-print-button"
@@ -310,12 +419,6 @@ export function InventoryListPage() {
         </div>
       </div>
 
-      <PageState
-        kind="success"
-        title="Demo inventory preview"
-        description="These sample records are held in memory for this tab only. Changes are not sent to or saved by a CLZ API."
-      />
-
       <InventoryFilters
         search={search}
         onSearchChange={(value) => {
@@ -327,34 +430,100 @@ export function InventoryListPage() {
           setPage(1)
           setCategory(value)
         }}
-        categories={inventoryCategories}
+        categories={categoryOptions}
         store={store}
         onStoreChange={(value) => {
           setPage(1)
           setStore(value)
         }}
-        stores={inventoryStores}
+        stores={storeOptions}
         lowStockOnly={lowStockOnly}
         onLowStockChange={(value) => {
           setPage(1)
           setLowStockOnly(value)
         }}
+        includeInactive={includeInactive}
+        onIncludeInactiveChange={
+          canManageItems
+            ? (value) => {
+                setPage(1)
+                setIncludeInactive(value)
+              }
+            : undefined
+        }
         onClear={clearFilters}
       />
+
+      {catalogError && (
+        <PageState
+          kind="error"
+          title="Inventory filters could not be loaded"
+          description={
+            catalogError instanceof Error
+              ? catalogError.message
+              : 'The inventory catalog request failed.'
+          }
+        />
+      )}
+      {!canReadInventory && !debouncedSearch && (
+        <PageState
+          kind="empty"
+          title="Search to view inventory"
+          description="Enter a part number or description. Your account is restricted to matching inventory records."
+        />
+      )}
+      {itemsQuery.isPending &&
+        (canReadInventory || Boolean(debouncedSearch)) && (
+          <PageState kind="loading" />
+        )}
+      {itemsQuery.isError && (
+        <PageState
+          kind="error"
+          title="Inventory could not be loaded"
+          description={
+            itemsQuery.error instanceof Error
+              ? itemsQuery.error.message
+              : 'The inventory request failed.'
+          }
+        >
+          <button
+            className="inventory-button inventory-button--secondary"
+            type="button"
+            onClick={() => void itemsQuery.refetch()}
+          >
+            Retry
+          </button>
+        </PageState>
+      )}
+      {canReadInventory && balancesQuery.isError && (
+        <PageState
+          kind="error"
+          title="Stock locations could not be loaded"
+          description={
+            balancesQuery.error instanceof Error
+              ? balancesQuery.error.message
+              : 'The stock balance request failed.'
+          }
+        />
+      )}
 
       <section className="inventory-results panel" aria-label="Inventory results">
         <div className="inventory-results__header">
           <div>
             <h2>Stock register</h2>
             <p>
-              Showing {firstItem}–{lastItem} of {sortedItems.length} sample items
+              Showing {firstItem}–{lastItem} of {totalItems} items
+              {itemsQuery.isFetching ? ' · Updating' : ''}
             </p>
           </div>
           <label className="inventory-page-size">
             <span>Rows</span>
             <select
               value={pageSize}
-              onChange={(event) => handlePageSizeChange(Number(event.target.value))}
+              onChange={(event) => {
+                setPage(1)
+                setPageSize(Number(event.target.value))
+              }}
             >
               {pageSizes.map((size) => (
                 <option key={size} value={size}>{size}</option>
@@ -366,26 +535,30 @@ export function InventoryListPage() {
 
         <InventoryDataTable
           columns={columns}
-          rows={visibleItems}
+          rows={items}
           rowKey={(item) => item.id}
           sortKey={sortKey}
           sortDirection={sortDirection}
           onSort={handleSort}
           caption="CLZ inventory stock register"
-          emptyMessage="No inventory items match these filters. Try changing your search or clearing the filters."
+          emptyMessage={
+            !canReadInventory && !debouncedSearch
+              ? 'Enter a search term to find inventory items.'
+              : 'No inventory items match these filters. Try changing your search or clearing the filters.'
+          }
         />
 
         <div className="inventory-pagination">
           <span>
-            {sortedItems.length === 0
+            {totalItems === 0
               ? 'No results'
-              : `Showing ${firstItem}–${lastItem} of ${sortedItems.length}`}
+              : `Showing ${firstItem}–${lastItem} of ${totalItems}`}
           </span>
           <div className="inventory-pagination__controls">
             <button
               className="inventory-button inventory-button--secondary"
               type="button"
-              disabled={currentPage <= 1}
+              disabled={currentPage <= 1 || itemsQuery.isPending}
               onClick={() => setPage(currentPage - 1)}
             >
               Previous
@@ -394,13 +567,14 @@ export function InventoryListPage() {
             <button
               className="inventory-button inventory-button--secondary"
               type="button"
-              disabled={currentPage >= pageCount}
+              disabled={currentPage >= pageCount || itemsQuery.isPending}
               onClick={() => setPage(currentPage + 1)}
             >
               Next
             </button>
           </div>
         </div>
+        {exportError && <div className="workflow-error" role="alert">{exportError}</div>}
       </section>
     </div>
   )

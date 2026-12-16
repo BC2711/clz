@@ -1,32 +1,21 @@
 import { createContext } from 'react'
-import type { StockAdjustment } from '../data/mockStockControls'
-
-export type NewStockAdjustment = Omit<
-  StockAdjustment,
-  | 'id'
-  | 'reference'
-  | 'status'
-  | 'approvedBy'
-  | 'approvedAt'
-  | 'postedAt'
->
-
-export type StockAdjustmentResult =
-  | { ok: true }
-  | { ok: false; error: string }
+import type {
+  StockAdjustmentCreatePayload,
+  StockAdjustmentRecord,
+} from '../services/api/stockControl'
 
 export interface StockAdjustmentContextValue {
-  adjustments: StockAdjustment[]
+  adjustments: StockAdjustmentRecord[]
+  isLoading: boolean
+  error: Error | null
   createAdjustment: (
-    input: NewStockAdjustment,
-    submitForApproval: boolean,
-  ) => StockAdjustment
-  submitDraftAdjustment: (id: string) => StockAdjustmentResult
+    input: StockAdjustmentCreatePayload,
+  ) => Promise<StockAdjustmentRecord>
   approveAdjustment: (
     id: string,
-    approverName: string,
-  ) => StockAdjustmentResult
-  postAdjustment: (id: string) => StockAdjustmentResult
+    comments: string,
+  ) => Promise<StockAdjustmentRecord>
+  postAdjustment: (id: string) => Promise<StockAdjustmentRecord>
 }
 
 export const StockAdjustmentContext =

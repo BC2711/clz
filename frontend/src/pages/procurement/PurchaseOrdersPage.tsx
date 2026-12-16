@@ -1,129 +1,101 @@
 import { useMemo, useState } from 'react'
+import { useQuery } from '@tanstack/react-query'
 import { ArrowUpRight, Search, ShoppingCart } from 'lucide-react'
 import { Link } from 'react-router-dom'
 import { ProcurementStatusBadge } from '../../components/procurement/ProcurementStatusBadge'
 import { PageState } from '../../components/ui/PageState'
+import { usePermissions } from '../../context/usePermissions'
 import { useProcurement } from '../../context/useProcurement'
-import { useInventory } from '../../context/useInventory'
-
-function formatDate(value: string): string {
-  return new Intl.DateTimeFormat('en', {
-    day: '2-digit',
-    month: 'short',
-    year: 'numeric',
-  }).format(new Date(value))
-}
+import { getAllPurchasingCommitments } from '../../services/api/procurement'
 
 export function PurchaseOrdersPage() {
-  const { purchaseOrders } = useProcurement()
-  const { items } = useInventory()
+  const { purchaseOrders, purchaseOrdersLoading, purchaseOrdersError } = useProcurement()
+  const { hasAnyPermission, hasPermission } = usePermissions()
+  const canRead = hasAnyPermission(['purchase_orders:read', 'purchase_orders:manage', 'purchase_orders:read_outstanding'])
+  const canManage = hasPermission('purchase_orders:manage')
+  const commitmentsQuery = useQuery({
+    queryKey: ['procurement', 'commitments'],
+    queryFn: ({ signal }) => getAllPurchasingCommitments(signal),
+    enabled: hasAnyPermission(['purchase_orders:read', 'purchase_orders:manage']),
+  })
   const [outstandingOnly, setOutstandingOnly] = useState(true)
   const [search, setSearch] = useState('')
-  const outstanding = purchaseOrders.filter((order) => order.status !== 'Received')
+  const outstanding = purchaseOrders.filter((order) => order.status !== 'Completed')
+  const commitmentTotals = (commitmentsQuery.data ?? []).reduce(
+    (totals, record) => {
+      if (record.outstanding_amount === null || record.currency_code === null) return totals
+      totals.set(
+        record.currency_code,
+        (totals.get(record.currency_code) ?? 0) + Number(record.outstanding_amount),
+      )
+      return totals
+    },
+    new Map<string, number>(),
+  )
+  const commitmentSummary = [...commitmentTotals]
+    .map(([currency, amount]) => `${currency} ${amount.toLocaleString()}`)
+    .join(' · ') || 'Unavailable'
   const filtered = useMemo(() => {
     const query = search.trim().toLocaleLowerCase()
     return purchaseOrders.filter((order) => {
-      const matchesSearch =
-        !query ||
+      const matchesSearch = !query ||
         order.reference.toLocaleLowerCase().includes(query) ||
-        order.supplier.toLocaleLowerCase().includes(query) ||
-        order.purchaseRequestReference.toLocaleLowerCase().includes(query)
-      const matchesOutstanding = !outstandingOnly || order.status !== 'Received'
-      return matchesSearch && matchesOutstanding
+        order.supplier_name.toLocaleLowerCase().includes(query) ||
+        (order.purchase_request_id ?? '').toLocaleLowerCase().includes(query)
+      return matchesSearch && (!outstandingOnly || order.status !== 'Completed')
     })
   }, [purchaseOrders, search, outstandingOnly])
+
+  if (!canRead) return <PageState kind="error" title="Purchase-order access required" />
+  if (purchaseOrdersLoading) return <PageState kind="loading" title="Loading purchase orders" />
+  if (purchaseOrdersError) return <PageState kind="error" title="Purchase orders could not be loaded" description={purchaseOrdersError.message} />
 
   return (
     <div className="page workflow-page procurement-page">
       <div className="page-heading workflow-page-heading">
-        <div>
-          <div className="eyebrow">PROCUREMENT</div>
-          <h1>Purchase orders</h1>
-          <p>Compare supplier quotations and follow outstanding supplier deliveries.</p>
-        </div>
-        <span className="workflow-demo-label">DEMO PURCHASE ORDERS</span>
+        <div><div className="eyebrow">PROCUREMENT · FINANCIAL COMMITMENTS</div><h1>Purchase orders</h1><p>Track order placement and physical receipt progress from confirmed goods-received records.</p></div>
+        {canManage && <Link className="inventory-button inventory-button--primary" to="/purchase-orders/new">Create purchase order</Link>}
       </div>
-      <PageState
-        kind="success"
-        title="Order tracking is not goods receiving"
-        description="Tracking notes update the demo order status only. An order is marked received and stock is updated only through a confirmed Goods Received Note."
-      />
+      <PageState kind="success" title="Receipt status comes from posted GRNs" description="Procurement actions do not update inventory. Received quantities and outstanding commitments are derived from goods-received notes posted by Stores." />
+      {commitmentsQuery.error && <div className="workflow-error" role="alert">Financial commitments unavailable: {commitmentsQuery.error.message}</div>}
       <div className="workflow-metric-grid workflow-metric-grid--two">
-        <div className="workflow-metric-card">
-          <span className="workflow-metric-card__label">Outstanding orders</span>
-          <strong>{outstanding.length}</strong>
-          <small>Excludes fully received sample orders</small>
-        </div>
-        <div className="workflow-metric-card">
-          <span className="workflow-metric-card__label">Quotation records</span>
-          <strong>{purchaseOrders.reduce((sum, order) => sum + order.quotations.length, 0)}</strong>
-          <small>Illustrative supplier quotations</small>
-        </div>
+        <div className="workflow-metric-card"><span className="workflow-metric-card__label">Outstanding orders</span><strong>{outstanding.length}</strong><small>Based on backend order and receipt status</small></div>
+        <div className="workflow-metric-card"><span className="workflow-metric-card__label">Outstanding financial commitments</span><strong>{commitmentSummary}</strong><small>{(commitmentsQuery.data ?? []).length} outstanding orders</small></div>
       </div>
       <section className="transaction-panel procurement-toolbar">
-        <label className="procurement-search">
-          <Search size={15} aria-hidden="true" />
-          <span className="sr-only">Search purchase orders</span>
-          <input type="search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search PO, supplier, or PR reference" />
-        </label>
-        <label className="low-stock-filter">
-          <input type="checkbox" checked={outstandingOnly} onChange={(event) => setOutstandingOnly(event.target.checked)} />
-          <span>Outstanding only</span>
-        </label>
+        <label className="procurement-search"><Search size={15} aria-hidden="true" /><span className="sr-only">Search purchase orders</span><input type="search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search PO or supplier" /></label>
+        <label className="low-stock-filter"><input type="checkbox" checked={outstandingOnly} onChange={(event) => setOutstandingOnly(event.target.checked)} /><span>Outstanding only</span></label>
       </section>
       <section className="transaction-panel">
-        <div className="transaction-panel-heading">
-          <div>
-            <span className="transaction-kicker">PURCHASE ORDER REGISTER</span>
-            <h2>{outstandingOnly ? 'Outstanding orders' : 'All purchase orders'} ({filtered.length})</h2>
-            <p>Supplier dispatch is tracked here; receipt confirmation remains in Goods Receiving.</p>
-          </div>
-        </div>
+        <div className="transaction-panel-heading"><div><span className="transaction-kicker">PURCHASE ORDER REGISTER</span><h2>{outstandingOnly ? 'Outstanding' : 'All'} orders ({filtered.length})</h2></div></div>
         {filtered.length ? (
           <div className="transaction-table-scroll">
             <table className="transaction-table purchase-order-table">
-              <thead>
-                <tr>
-                  <th scope="col">PURCHASE ORDER</th>
-                  <th scope="col">SUPPLIER</th>
-                  <th scope="col">REQUEST</th>
-                  <th scope="col">STORE</th>
-                  <th scope="col">EXPECTED DELIVERY</th>
-                  <th scope="col">LINES</th>
-                  <th scope="col">STATUS</th>
-                  <th scope="col">ACTION</th>
+              <thead><tr><th>PURCHASE ORDER</th><th>SUPPLIER</th><th>REQUEST</th><th>ORDERED</th><th>LINES / ORDERED</th><th>RECEIVED</th><th>OUTSTANDING</th><th>STATUS</th><th>ACTION</th></tr></thead>
+              <tbody>{filtered.map((order) => (
+                <tr key={order.id}>
+                  <td><strong>{order.reference}</strong></td>
+                  <td>{order.supplier_name}</td>
+                  <td>{order.purchase_request_id ?? '—'}</td>
+                  <td>{order.ordered_at ? new Date(order.ordered_at).toLocaleDateString() : 'Draft'}</td>
+                  <td>{order.items.length} / {order.items.reduce((sum, line) => sum + Number(line.quantity_ordered), 0)}</td>
+                  <td>{order.items.reduce((sum, line) => sum + Number(line.quantity_received), 0)}</td>
+                  <td>{order.items.reduce((sum, line) => sum + Number(line.quantity_outstanding), 0)}</td>
+                  <td><ProcurementStatusBadge status={order.status} /></td>
+                  <td><Link className="workflow-table-action" to={`/purchase-orders/${order.id}`}><ArrowUpRight size={14} /> Details</Link></td>
                 </tr>
-              </thead>
-              <tbody>
-                {filtered.map((order) => (
-                  <tr key={order.id}>
-                    <td><strong>{order.reference}</strong><br /><small>{order.supplierReference}</small></td>
-                    <td>{order.supplier}</td>
-                    <td>{order.purchaseRequestReference}</td>
-                    <td>{order.store}</td>
-                    <td>{formatDate(order.expectedDeliveryDate)}</td>
-                    <td>{order.lines.reduce((sum, line) => sum + line.quantity, 0)} units</td>
-                    <td><ProcurementStatusBadge status={order.status} /></td>
-                    <td>
-                      <Link className="workflow-table-action" to={`/purchase-orders/${order.id}`}>
-                        <ArrowUpRight size={14} /> Details
-                      </Link>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
+              ))}</tbody>
             </table>
           </div>
-        ) : (
-          <PageState kind="empty" title="No matching purchase orders" description="Change your search or turn off the outstanding-only filter." />
-        )}
+        ) : <PageState kind="empty" title="No matching purchase orders" description="Change search or include completed orders." />}
       </section>
-      <div className="stocktake-quick-links">
-        <Link to="/purchase-requests"><ShoppingCart size={14} /> Purchase requests</Link>
-      </div>
-      {filtered.some((order) => order.lines.some((line) => !items.some((item) => item.id === line.itemId))) && (
-        <PageState kind="error" title="Some order lines reference unavailable demo items" description="Review the order detail and reconcile the illustrative catalogue records." />
-      )}
+      <section className="transaction-panel">
+        <div className="transaction-panel-heading"><div><span className="transaction-kicker">FINANCE · COMMITMENTS</span><h2>Outstanding financial commitments</h2><p>Order value less posted receipts. A missing/mixed currency or missing unit price is reported by the API as unavailable.</p></div></div>
+        {commitmentsQuery.isPending ? <PageState kind="loading" title="Loading commitments" /> :
+          commitmentsQuery.data?.length ? <div className="transaction-table-scroll"><table className="transaction-table"><thead><tr><th>ORDER</th><th>SUPPLIER</th><th>STATUS</th><th>ORDERED AMOUNT</th><th>OUTSTANDING AMOUNT</th><th>CURRENCY</th></tr></thead><tbody>{commitmentsQuery.data.map((record) => <tr key={record.purchase_order_id}><td>{record.purchase_order_reference}</td><td>{record.supplier_name}</td><td>{record.status}</td><td>{record.ordered_amount ?? 'Unavailable'}</td><td>{record.outstanding_amount ?? 'Unavailable'}</td><td>{record.currency_code ?? '—'}</td></tr>)}</tbody></table></div> :
+            <PageState kind="empty" title="No outstanding commitments" />}
+      </section>
+      <div className="stocktake-quick-links"><Link to="/purchase-requests"><ShoppingCart size={14} /> Purchase requests</Link></div>
     </div>
   )
 }

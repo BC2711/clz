@@ -1,74 +1,51 @@
 import { createContext } from 'react'
 import type {
-  PurchaseOrder,
-  PurchaseRequest,
-  PurchaseRequestLine,
-  SupplierQuotation,
-} from '../data/mockProcurement'
-
-export type NewPurchaseRequest = Omit<
-  PurchaseRequest,
-  | 'id'
-  | 'reference'
-  | 'createdAt'
-  | 'status'
-  | 'timeline'
-  | 'lines'
-  | 'financeReviewer'
-  | 'financeReviewedAt'
-  | 'financeReviewNotes'
-  | 'procurementDecisionBy'
-  | 'procurementDecisionAt'
-  | 'decisionReason'
-> & {
-  lines: Omit<PurchaseRequestLine, 'id'>[]
-}
-
-export type NewQuotation = Omit<SupplierQuotation, 'id' | 'selected'>
-export const trackingStatuses = [
-  'Acknowledged',
-  'In Transit',
-  'Delayed',
-] as const
-export type TrackingStatus = (typeof trackingStatuses)[number]
-
-export function isTrackingStatus(value: string): value is TrackingStatus {
-  return trackingStatuses.some((status) => status === value)
-}
-
-export type ProcurementResult =
-  | { ok: true }
-  | { ok: false; error: string }
-
-export type CreatePurchaseRequestResult =
-  | { ok: true; request: PurchaseRequest }
-  | { ok: false; error: string }
+  PurchaseOrderItemPayload,
+  PurchaseOrderPayload,
+  PurchaseOrderRecord,
+  PurchaseRequestPayload,
+  PurchaseRequestRecord,
+  SupplierPayload,
+  SupplierQuotationPayload,
+  SupplierRecord,
+} from '../services/api/procurement'
 
 export interface ProcurementContextValue {
-  purchaseRequests: PurchaseRequest[]
-  purchaseOrders: PurchaseOrder[]
+  suppliers: SupplierRecord[]
+  purchaseRequests: PurchaseRequestRecord[]
+  purchaseOrders: PurchaseOrderRecord[]
+  suppliersLoading: boolean
+  suppliersError: Error | null
+  requestsLoading: boolean
+  requestsError: Error | null
+  purchaseOrdersLoading: boolean
+  purchaseOrdersError: Error | null
+  createSupplier: (payload: SupplierPayload) => Promise<SupplierRecord>
+  updateSupplier: (
+    id: string,
+    payload: Partial<SupplierPayload> & { is_active?: boolean },
+  ) => Promise<SupplierRecord>
+  deactivateSupplier: (id: string) => Promise<SupplierRecord>
   createPurchaseRequest: (
-    input: NewPurchaseRequest,
-  ) => CreatePurchaseRequestResult
-  submitPurchaseRequest: (id: string) => ProcurementResult
-  recordFinanceReview: (
+    payload: PurchaseRequestPayload,
+  ) => Promise<PurchaseRequestRecord>
+  submitPurchaseRequest: (id: string) => Promise<PurchaseRequestRecord>
+  decideExpenditure: (
     id: string,
-    reviewer: string,
-    notes: string,
-  ) => ProcurementResult
-  decidePurchaseRequest: (
-    id: string,
-    approver: string,
     decision: 'Approved' | 'Rejected',
-    reason: string,
-  ) => ProcurementResult
-  addQuotation: (orderId: string, input: NewQuotation) => ProcurementResult
-  recordOrderTracking: (
-    orderId: string,
-    status: TrackingStatus,
-    note: string,
-    actor: string,
-  ) => ProcurementResult
+    comments: string | null,
+  ) => Promise<PurchaseRequestRecord>
+  createQuotation: (
+    requestId: string,
+    payload: SupplierQuotationPayload,
+  ) => Promise<void>
+  createPurchaseOrder: (payload: PurchaseOrderPayload) => Promise<PurchaseOrderRecord>
+  addPurchaseOrderItems: (
+    id: string,
+    items: PurchaseOrderItemPayload[],
+  ) => Promise<PurchaseOrderRecord>
+  placePurchaseOrder: (id: string) => Promise<PurchaseOrderRecord>
+  refreshProcurement: () => Promise<void>
 }
 
 export const ProcurementContext =

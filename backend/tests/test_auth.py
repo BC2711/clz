@@ -148,6 +148,24 @@ def test_login_current_user_and_expiry(
     assert "password_hash" not in body
 
 
+def test_login_accepts_case_insensitive_email(
+    identity_api: tuple[TestClient, dict[str, UUID], Engine],
+) -> None:
+    client, _, _ = identity_api
+    response = client.post(
+        "/api/v1/auth/login",
+        json={"username": "DEPARTMENT_USER@EXAMPLE.ORG", "password": TEST_PASSWORD},
+    )
+
+    assert response.status_code == 200
+    current = client.get(
+        "/api/v1/auth/me",
+        headers=_authorization(response.json()["access_token"]),
+    )
+    assert current.status_code == 200
+    assert current.json()["username"] == "department_user.user"
+
+
 def test_openapi_documents_authentication_and_bearer_protection(
     identity_api: tuple[TestClient, dict[str, UUID], Engine],
 ) -> None:
@@ -249,11 +267,16 @@ def test_seed_migration_grants_match_the_runtime_permission_policy() -> None:
     stock_control_migration = runpy.run_path(
         str(migration_directory / "20261209_0005_stocktakes_adjustments.py")
     )
+    advanced_stores_migration = runpy.run_path(
+        str(migration_directory / "20261209_0006_advanced_procurement_stock_controls.py")
+    )
     migration_grants = {
         role_code: set(permission_codes)
         for role_code, permission_codes in initial_migration["PERMISSION_GRANTS"].items()
     }
     for role_code, permission_codes in stock_control_migration["_GRANTS"].items():
+        migration_grants.setdefault(role_code, set()).update(permission_codes)
+    for role_code, permission_codes in advanced_stores_migration["_GRANTS"].items():
         migration_grants.setdefault(role_code, set()).update(permission_codes)
     runtime_grants = {
         role_code.value: {permission.value for permission in permission_codes}

@@ -462,6 +462,20 @@ def close_stocktake(
     )
     if remaining:
         _fail(409, "COUNTS_INCOMPLETE", "All first-count lines must be recorded before closing.")
+    remaining_verifications = session.scalar(
+        select(func.count())
+        .select_from(StocktakeCount)
+        .where(
+            StocktakeCount.stocktake_id == stocktake.id,
+            StocktakeCount.quantity_verified.is_(None),
+        )
+    )
+    if remaining_verifications:
+        _fail(
+            409,
+            "VERIFICATIONS_INCOMPLETE",
+            "All verification-count lines must be recorded before closing.",
+        )
     now = datetime.now(UTC)
     stocktake.status = "Completed"
     stocktake.completed_at = now

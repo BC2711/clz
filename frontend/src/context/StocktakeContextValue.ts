@@ -1,51 +1,29 @@
 import { createContext } from 'react'
 import type {
-  StocktakeLine,
-  StocktakeSession,
-} from '../data/mockStockControls'
-
-export interface NewStocktake {
-  store: string
-  categories: string[]
-  counters: string[]
-  createdBy: string
-  itemIds: string[]
-}
-
-export type StocktakeLineUpdate = Partial<
-  Pick<
-    StocktakeLine,
-    | 'physicalCount'
-    | 'counterName'
-    | 'countedAt'
-    | 'remarks'
-    | 'systemQuantityAtVerification'
-    | 'verificationCount'
-    | 'verificationCounterName'
-    | 'verifiedAt'
-    | 'verificationRemarks'
-  >
->
-
-export type StocktakeResult =
-  | { ok: true }
-  | { ok: false; error: string }
+  StocktakeCreatePayload,
+  StocktakeRecord,
+} from '../services/api/stockControl'
 
 export interface StocktakeContextValue {
-  stocktakes: StocktakeSession[]
-  createStocktake: (input: NewStocktake) => StocktakeSession
-  updateBlindCount: (
+  stocktakes: StocktakeRecord[]
+  isLoading: boolean
+  error: Error | null
+  createStocktake: (input: StocktakeCreatePayload) => Promise<StocktakeRecord>
+  startStocktake: (stocktakeId: string) => Promise<void>
+  recordPhysicalCount: (
     stocktakeId: string,
-    lineId: string,
-    update: StocktakeLineUpdate,
-  ) => StocktakeResult
-  submitBlindCount: (stocktakeId: string) => StocktakeResult
-  updateVerificationCount: (
+    countId: string,
+    physicalQuantity: number,
+    remarks: string,
+  ) => Promise<void>
+  submitBlindCount: (stocktakeId: string) => Promise<void>
+  recordVerificationCount: (
     stocktakeId: string,
-    lineId: string,
-    update: StocktakeLineUpdate,
-  ) => StocktakeResult
-  completeStocktake: (stocktakeId: string) => StocktakeResult
+    countId: string,
+    physicalQuantity: number,
+    remarks: string,
+  ) => Promise<void>
+  completeStocktake: (stocktakeId: string) => Promise<void>
 }
 
 export const StocktakeContext =

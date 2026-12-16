@@ -1,6 +1,7 @@
 from collections.abc import Generator
 from functools import lru_cache
 
+from fastapi import Request
 from sqlalchemy import Engine, create_engine
 from sqlalchemy.orm import Session
 
@@ -21,6 +22,14 @@ def get_engine() -> Engine:
     return create_engine(database_url, pool_pre_ping=True)
 
 
-def get_db() -> Generator[Session, None, None]:
+def get_db(request: Request) -> Generator[Session, None, None]:
     with Session(get_engine(), autoflush=False, expire_on_commit=False) as session:
+        request_id = request.headers.get("x-request-id")
+        user_agent = request.headers.get("user-agent")
+        session.info["audit_request_metadata"] = {
+            "method": request.method,
+            "path": request.url.path,
+            "request_id": request_id[:200] if request_id else None,
+            "user_agent": user_agent[:500] if user_agent else None,
+        }
         yield session

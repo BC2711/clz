@@ -1,30 +1,55 @@
 import { Link } from 'react-router-dom'
 import { Eye, Plus } from 'lucide-react'
+import { useQuery } from '@tanstack/react-query'
 import { PageState } from '../../components/ui/PageState'
 import { useDemoRole } from '../../context/useDemoRole'
-import { useQuarantine } from '../../context/useQuarantine'
 import { useInventory } from '../../context/useInventory'
-import type { QuarantineStatus } from '../../data/mockQuarantine'
+import {
+  getAllDisposalRequests,
+  getAllQuarantineRecords,
+} from '../../services/api/stockOperations'
 
-function statusClass(status: QuarantineStatus): string {
-  if (status === 'Disposed') return 'quarantine-status quarantine-status--complete'
-  if (status === 'Pending Disposal Approval') return 'quarantine-status quarantine-status--pending'
-  if (status === 'Approved for Disposal') return 'quarantine-status quarantine-status--approved'
-  if (status === 'Quarantined') return 'quarantine-status quarantine-status--held'
+function statusClass(status: string): string {
+  if (status === 'Disposed' || status === 'Partially Disposed') return 'quarantine-status quarantine-status--complete'
+  if (status === 'Pending Approval') return 'quarantine-status quarantine-status--pending'
+  if (status === 'Approved') return 'quarantine-status quarantine-status--approved'
+  if (status === 'Quarantined' || status === 'Recommended for Disposal') return 'quarantine-status quarantine-status--held'
   return 'quarantine-status quarantine-status--identified'
 }
 
 export function QuarantineDisposalPage() {
-  const { records } = useQuarantine()
   const { items } = useInventory()
   const { can } = useDemoRole()
-  const activeRecords = records.filter((record) => record.status !== 'Disposed')
-  const pendingApproval = records.filter(
-    (record) => record.status === 'Pending Disposal Approval',
-  ).length
-  const quarantinedQuantity = activeRecords
-    .filter((record) => record.status !== 'Identified')
-    .reduce((total, record) => total + record.quantity, 0)
+  const quarantineQuery = useQuery({
+    queryKey: ['quarantine-records'],
+    queryFn: ({ signal }) => getAllQuarantineRecords(signal),
+  })
+  const disposalQuery = useQuery({
+    queryKey: ['disposal-requests'],
+    queryFn: ({ signal }) => getAllDisposalRequests(signal),
+  })
+
+  const records = quarantineQuery.data ?? []
+  const disposalRequests = disposalQuery.data ?? []
+  const itemById = new Map(items.map((item) => [item.id, item]))
+  const pendingApproval = disposalRequests.filter((request) => request.status === 'Pending Approval').length
+  const heldQuantity = records.reduce(
+    (total, record) => total + Math.max(0, Number(record.quantity_quarantined) - Number(record.quantity_disposed)),
+    0,
+  )
+  const isLoading = quarantineQuery.isLoading || disposalQuery.isLoading
+  const error = quarantineQuery.error ?? disposalQuery.error
+
+  if (isLoading) {
+    return <div className="page workflow-page"><PageState kind="loading" /></div>
+  }
+  if (error) {
+    return (
+      <div className="page workflow-page">
+        <PageState kind="error" title="Could not load quarantine records" description={error.message} />
+      </div>
+    )
+  }
 
   return (
     <div className="page workflow-page quarantine-page">
@@ -32,35 +57,34 @@ export function QuarantineDisposalPage() {
         <div>
           <div className="eyebrow">INVENTORY · CONTROLLED DISPOSAL</div>
           <h1>Quarantine and disposal</h1>
-          <p>Identify, hold, inspect, authorize, and record controlled stock disposal.</p>
+          <p>Review quarantined stock, record inspections, authorize disposal, and post final movements.</p>
         </div>
         {can('quarantine:identify') && (
           <Link className="inventory-button inventory-button--primary" to="/quarantine-disposal/new">
-            <Plus size={15} /> Identify item
+            <Plus size={15} /> Transfer to quarantine
           </Link>
         )}
       </div>
-      <div className="workflow-demo-label">Illustrative, current-tab demo workflow</div>
       <PageState
         kind="success"
-        title="Stock records are retained"
-        description="A confirmed quarantine transfer removes the quantity from available stock and keeps it in a separate holding record. Disposal requires separate authorization and final recording; inventory records are never deleted."
+        title="Quarantine and disposal records are live"
+        description="Confirmed quarantine and disposal actions update stock balances and the inventory ledger."
       />
       <div className="workflow-metric-grid quarantine-metrics">
         <div className="workflow-metric-card">
-          <span className="workflow-metric-card__label">Open records</span>
-          <strong>{activeRecords.length}</strong>
-          <small>Items not yet disposed</small>
+          <span className="workflow-metric-card__label">Quarantine records</span>
+          <strong>{records.length}</strong>
+          <small>Records persisted by the backend</small>
         </div>
         <div className="workflow-metric-card">
           <span className="workflow-metric-card__label">Awaiting approval</span>
           <strong>{pendingApproval}</strong>
-          <small>Disposal approver action required</small>
+          <small>Disposal request decisions required</small>
         </div>
         <div className="workflow-metric-card">
           <span className="workflow-metric-card__label">Held quantity</span>
-          <strong>{quarantinedQuantity}</strong>
-          <small>Transferred to quarantine holding</small>
+          <strong>{heldQuantity}</strong>
+          <small>Undisposed quantity in quarantine</small>
         </div>
       </div>
       <section className="transaction-panel">
@@ -68,7 +92,7 @@ export function QuarantineDisposalPage() {
           <div>
             <span className="transaction-kicker">QUARANTINE REGISTER</span>
             <h2>Items and disposal history</h2>
-            <p>{records.length} records · sample historical records do not change starting stock balances</p>
+            <p>{records.length} records · current backend data</p>
           </div>
         </div>
         {records.length ? (
@@ -76,33 +100,31 @@ export function QuarantineDisposalPage() {
             <table className="transaction-table quarantine-table">
               <thead>
                 <tr>
-                  <th scope="col">REFERENCE</th>
                   <th scope="col">ITEM</th>
-                  <th scope="col">CONDITION</th>
-                  <th scope="col">QUANTITY</th>
-                  <th scope="col">LOCATION</th>
-                  <th scope="col">IDENTIFIED</th>
+                  <th scope="col">REASON</th>
+                  <th scope="col">QUANTITY HELD</th>
+                  <th scope="col">QUANTITY DISPOSED</th>
+                  <th scope="col">RECORDED</th>
                   <th scope="col">STATUS</th>
                   <th scope="col"><span className="sr-only">Actions</span></th>
                 </tr>
               </thead>
               <tbody>
                 {records.map((record) => {
-                  const item = items.find((entry) => entry.id === record.itemId)
+                  const item = itemById.get(record.item_id)
                   return (
                     <tr key={record.id}>
-                      <td><strong>{record.reference}</strong></td>
                       <td>
-                        <strong>{item?.partNumber ?? 'Inventory item unavailable'}</strong>
-                        <small>{item?.description ?? record.itemId}</small>
+                        <strong>{item?.partNumber ?? record.item_id}</strong>
+                        <small>{item?.description ?? 'Inventory item'}</small>
                       </td>
-                      <td>{record.condition}</td>
-                      <td>{record.quantity} {item?.unit ?? ''}</td>
-                      <td>{record.quarantineLocation}</td>
-                      <td>{new Date(record.identifiedAt).toLocaleDateString()}</td>
+                      <td>{record.reason_type}: {record.reason}</td>
+                      <td>{String(record.quantity_quarantined)} {item?.unit ?? ''}</td>
+                      <td>{String(record.quantity_disposed)} {item?.unit ?? ''}</td>
+                      <td>{new Date(record.recorded_at).toLocaleDateString()}</td>
                       <td><span className={statusClass(record.status)}>{record.status}</span></td>
                       <td>
-                        <Link className="inventory-icon-button" to={`/quarantine-disposal/${record.id}`} aria-label={`View ${record.reference}`}>
+                        <Link className="inventory-icon-button" to={`/quarantine-disposal/${record.id}`} aria-label={`View quarantine record ${record.id}`}>
                           <Eye size={14} />
                         </Link>
                       </td>
@@ -116,8 +138,41 @@ export function QuarantineDisposalPage() {
           <PageState
             kind="empty"
             title="No quarantine records"
-            description="Items identified for quarantine will be listed here. Creating a record does not transfer stock until Stores confirms the move."
+            description="Stock transferred to a quarantine location will be listed here."
           />
+        )}
+      </section>
+      <section className="transaction-panel">
+        <div className="transaction-panel-heading">
+          <div>
+            <span className="transaction-kicker">DISPOSAL REQUESTS</span>
+            <h2>Authorization history</h2>
+            <p>{disposalRequests.length} requests</p>
+          </div>
+        </div>
+        {disposalRequests.length ? (
+          <div className="transaction-table-scroll">
+            <table className="transaction-table">
+              <thead><tr><th>REFERENCE</th><th>REASON</th><th>ITEMS</th><th>REQUESTED</th><th>STATUS</th></tr></thead>
+              <tbody>
+                {disposalRequests.map((request) => (
+                  <tr key={request.id}>
+                    <td>
+                      {request.items[0]?.quarantine_record_id ? (
+                        <Link to={`/quarantine-disposal/${request.items[0].quarantine_record_id}`}>{request.reference}</Link>
+                      ) : request.reference}
+                    </td>
+                    <td>{request.reason}</td>
+                    <td>{request.items.length}</td>
+                    <td>{new Date(request.requested_at).toLocaleDateString()}</td>
+                    <td><span className={statusClass(request.status)}>{request.status}</span></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <PageState kind="empty" title="No disposal requests" description="Inspected quarantine records can be submitted for independent approval." />
         )}
       </section>
     </div>

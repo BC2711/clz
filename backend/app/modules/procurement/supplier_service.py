@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 from decimal import Decimal
-from uuid import UUID, uuid4
+from uuid import UUID
 
 from fastapi import HTTPException
 from sqlalchemy import func, or_, select
@@ -86,7 +86,11 @@ def create_supplier(
         updated_by_id=actor.id,
     )
     session.add(supplier)
-    session.flush()
+    try:
+        session.flush()
+    except IntegrityError:
+        session.rollback()
+        _fail(409, "SUPPLIER_CONFLICT", "A supplier with this code already exists.")
     _audit(
         session,
         action="suppliers.created",
@@ -107,9 +111,7 @@ def update_supplier(
     actor: AuthenticatedUser,
     remote_address: str | None,
 ) -> Supplier:
-    supplier = session.scalar(
-        select(Supplier).where(Supplier.id == supplier_id).with_for_update()
-    )
+    supplier = session.scalar(select(Supplier).where(Supplier.id == supplier_id).with_for_update())
     if supplier is None:
         _fail(404, "SUPPLIER_NOT_FOUND", "The supplier was not found.")
     changes = payload.model_dump(exclude_unset=True)
@@ -137,9 +139,7 @@ def deactivate_supplier(
     actor: AuthenticatedUser,
     remote_address: str | None,
 ) -> Supplier:
-    supplier = session.scalar(
-        select(Supplier).where(Supplier.id == supplier_id).with_for_update()
-    )
+    supplier = session.scalar(select(Supplier).where(Supplier.id == supplier_id).with_for_update())
     if supplier is None:
         _fail(404, "SUPPLIER_NOT_FOUND", "The supplier was not found.")
     if supplier.is_active:
@@ -180,9 +180,7 @@ def list_suppliers(
                 Supplier.phone.ilike(pattern, escape="\\"),
             )
         )
-    total = int(
-        session.scalar(select(func.count()).select_from(statement.subquery())) or 0
-    )
+    total = int(session.scalar(select(func.count()).select_from(statement.subquery())) or 0)
     rows = list(
         session.scalars(
             statement.order_by(Supplier.name, Supplier.code).offset(offset).limit(limit)
@@ -208,11 +206,7 @@ def _purchase_order_amount(
     if len(currencies) != 1:
         return None, None
     amount = sum(
-        (
-            line.quantity_ordered * line.unit_price
-            for line in lines
-            if line.unit_price is not None
-        ),
+        (line.quantity_ordered * line.unit_price for line in lines if line.unit_price is not None),
         Decimal("0"),
     )
     return amount, next(iter(currencies))

@@ -6,13 +6,13 @@ from decimal import Decimal
 from uuid import UUID
 
 from fastapi import HTTPException
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.modules.identity.dependencies import AuthenticatedUser
-from app.modules.identity.service import record_audit_event
 from app.modules.identity.models import Department, User
+from app.modules.identity.service import record_audit_event
 from app.modules.inventory.models import Item
 from app.modules.platform.models import AuditLog
 from app.modules.procurement.models import (
@@ -337,14 +337,10 @@ def list_purchase_requests(
         statement = statement.where(PurchaseRequest.status == status_filter)
     if department_id is not None:
         statement = statement.where(PurchaseRequest.department_id == department_id)
-    total = int(
-        session.scalar(select(func.count()).select_from(statement.subquery())) or 0
-    )
+    total = int(session.scalar(select(func.count()).select_from(statement.subquery())) or 0)
     rows = list(
         session.scalars(
-            statement.order_by(PurchaseRequest.requested_at.desc())
-            .offset(offset)
-            .limit(limit)
+            statement.order_by(PurchaseRequest.requested_at.desc()).offset(offset).limit(limit)
         )
     )
     return rows, total
@@ -470,15 +466,11 @@ def list_supplier_quotations(
     limit: int,
 ) -> tuple[list[SupplierQuotation], int]:
     _get_request(session, request_id)
-    statement = select(SupplierQuotation).where(
-        SupplierQuotation.purchase_request_id == request_id
-    )
+    statement = select(SupplierQuotation).where(SupplierQuotation.purchase_request_id == request_id)
     total = int(session.scalar(select(func.count()).select_from(statement.subquery())) or 0)
     rows = list(
         session.scalars(
-            statement.order_by(SupplierQuotation.received_at.desc())
-            .offset(offset)
-            .limit(limit)
+            statement.order_by(SupplierQuotation.received_at.desc()).offset(offset).limit(limit)
         )
     )
     return rows, total
@@ -491,9 +483,11 @@ def _create_order_lines(
     payloads: list[PurchaseOrderItemInput],
     actor: AuthenticatedUser,
 ) -> list[PurchaseOrderItem]:
-    request_items = {
-        row.id: row for row in _request_lines(session, purchase_order.purchase_request_id)
-    } if purchase_order.purchase_request_id is not None else {}
+    request_items = (
+        {row.id: row for row in _request_lines(session, purchase_order.purchase_request_id)}
+        if purchase_order.purchase_request_id is not None
+        else {}
+    )
     item_ids = {row.item_id for row in payloads if row.item_id is not None}
     items = {
         item.id: item
@@ -520,7 +514,11 @@ def _create_order_lines(
                 "INVALID_PURCHASE_REQUEST_ITEM",
                 "A purchase order line references a different purchase request.",
             )
-        if source_line is not None and line.item_id is not None and line.item_id != source_line.item_id:
+        if (
+            source_line is not None
+            and line.item_id is not None
+            and line.item_id != source_line.item_id
+        ):
             _fail(
                 422,
                 "PURCHASE_REQUEST_ITEM_MISMATCH",
@@ -535,7 +533,11 @@ def _create_order_lines(
         if not description and item is not None:
             description = item.description or item.name
         if not description:
-            _fail(422, "ITEM_DESCRIPTION_REQUIRED", "A description is required for this order line.")
+            _fail(
+                422,
+                "ITEM_DESCRIPTION_REQUIRED",
+                "A description is required for this order line.",
+            )
         rows.append(
             PurchaseOrderItem(
                 purchase_order_id=purchase_order.id,
@@ -669,7 +671,8 @@ def place_purchase_order(
         _fail(
             409,
             "FINANCE_APPROVAL_REQUIRED",
-            "A purchase order must be linked to a Finance-approved purchase request before placement.",
+            "A purchase order must be linked to a Finance-approved purchase request "
+            "before placement.",
         )
     purchase_request = _get_request(session, purchase_order.purchase_request_id, lock=True)
     if purchase_request.status != "Finance Approved":
@@ -678,9 +681,7 @@ def place_purchase_order(
             "FINANCE_APPROVAL_REQUIRED",
             "The linked purchase request must be Finance approved before order placement.",
         )
-    request_lines = {
-        row.id: row for row in _request_lines(session, purchase_request.id)
-    }
+    request_lines = {row.id: row for row in _request_lines(session, purchase_request.id)}
     quantities: dict[UUID, Decimal] = {}
     for line in order_lines:
         if line.purchase_request_item_id is None:
@@ -696,8 +697,7 @@ def place_purchase_order(
                 "An order item references a line outside the approved request.",
             )
         quantities[line.purchase_request_item_id] = (
-            quantities.get(line.purchase_request_item_id, Decimal("0"))
-            + line.quantity_ordered
+            quantities.get(line.purchase_request_item_id, Decimal("0")) + line.quantity_ordered
         )
     for request_item_id, new_quantity in quantities.items():
         request_item = request_lines[request_item_id]
@@ -830,7 +830,9 @@ def list_purchase_orders(
             .group_by(PurchaseOrderItem.purchase_order_id)
             .subquery()
         )
-        statement = statement.where(PurchaseOrder.id.in_(select(outstanding_order_ids.c.purchase_order_id)))
+        statement = statement.where(
+            PurchaseOrder.id.in_(select(outstanding_order_ids.c.purchase_order_id))
+        )
     total = int(session.scalar(select(func.count()).select_from(statement.subquery())) or 0)
     rows = list(
         session.scalars(
@@ -897,5 +899,7 @@ def purchasing_commitments(
             ),
             Decimal("0"),
         )
-        results.append((order, supplier, ordered_amount, outstanding_amount, next(iter(currencies))))
+        results.append(
+            (order, supplier, ordered_amount, outstanding_amount, next(iter(currencies)))
+        )
     return results, total

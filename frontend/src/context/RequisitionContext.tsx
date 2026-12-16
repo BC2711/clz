@@ -1,327 +1,344 @@
-import { useCallback, useMemo, useState } from 'react'
+import { useCallback, useMemo } from 'react'
 import type { ReactNode } from 'react'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { ApiError } from '../services/api/client'
 import {
-  initialRequisitions,
-  type Requisition,
-  type RequisitionEvent,
-  type RequisitionLine,
-  type RequisitionStatus,
-} from '../data/mockRequisitions'
-import { useInventory } from './useInventory'
-import { useDemoRole } from './useDemoRole'
+  approveRequisition as approveRequisitionRequest,
+  confirmStockIssue,
+  createRequisition as createRequisitionRequest,
+  createStockIssue,
+  getAllRequisitions,
+  getPendingRequisitions,
+  getStockIssue,
+  rejectRequisition as rejectRequisitionRequest,
+  submitRequisition as submitRequisitionRequest,
+} from '../services/api/requisitions'
+import type {
+  RequisitionRecord,
+  StockIssueRecord,
+} from '../services/api/requisitions'
+import { useAuth } from './useAuth'
+import { usePermissions } from './usePermissions'
 import {
-  isAwaitingApproval,
   RequisitionContext,
+  type IssueLineInput,
   type NewRequisitionData,
   type RequisitionActionResult,
   type RequisitionResult,
 } from './RequisitionContextValue'
+import type {
+  Requisition,
+  RequisitionEvent,
+  RequisitionStatus,
+} from '../data/mockRequisitions'
 
-let nextRequisitionNumber = 27
+const requisitionStatuses: RequisitionStatus[] = [
+  'Draft',
+  'Submitted',
+  'Pending Approval',
+  'Approved',
+  'Rejected',
+  'Partially Issued',
+  'Issued',
+  'Completed',
+  'Cancelled',
+]
 
-function makeEvent(
-  status: RequisitionStatus,
-  description: string,
-  actor: string,
-): RequisitionEvent {
+function isRequisitionStatus(value: string): value is RequisitionStatus {
+  return requisitionStatuses.includes(value as RequisitionStatus)
+}
+
+function quantityValue(value: number | string): number {
+  const quantity = Number(value)
+  if (!Number.isFinite(quantity)) {
+    throw new Error('The requisition API returned an invalid quantity.')
+  }
+  return quantity
+}
+
+function mapRequisition(record: RequisitionRecord): Requisition {
+  if (!isRequisitionStatus(record.status)) {
+    throw new Error(`The requisition API returned an unknown status: ${record.status}`)
+  }
+  const requestedBy = record.requested_by_display_name
+  const timeline: RequisitionEvent[] = [
+    {
+      id: `${record.id}-submitted`,
+      date: record.requested_at,
+      status: record.status === 'Draft' ? 'Draft' : 'Submitted',
+      description:
+        record.status === 'Draft'
+          ? 'Draft requisition saved.'
+          : 'Requisition submitted for review.',
+      actor: requestedBy,
+    },
+  ]
+  if (record.latest_approval) {
+    const approval = record.latest_approval
+    timeline.push({
+      id: approval.id,
+      date: approval.decided_at,
+      status: approval.decision === 'Approved' ? 'Approved' : 'Rejected',
+      description:
+        approval.comments ||
+        (approval.decision === 'Approved'
+          ? 'Approved for Stores issuing.'
+          : 'Requisition rejected.'),
+      actor: approval.approver_display_name,
+    })
+  }
+  const [reason = '', ...remarkLines] = (record.notes ?? '').split(
+    '\n\nRemarks: ',
+  )
+
   return {
-    id: `event-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-    date: new Date().toISOString(),
-    status,
-    description,
-    actor,
+    id: record.id,
+    reference: record.reference,
+    department: record.department_name,
+    requestedBy,
+    requestedById: record.requested_by_id,
+    departmentId: record.department_id,
+    reason,
+    remarks: remarkLines.join('\n\nRemarks: '),
+    createdAt: record.requested_at,
+    status: record.status,
+    rejectionReason: record.rejection_reason ?? undefined,
+    lines: record.items.map((line) => ({
+      id: line.id,
+      itemId: line.item_id,
+      partNumber: line.item_part_number,
+      description: line.item_name,
+      unit: line.unit_name,
+      requestedQuantity: quantityValue(line.quantity_requested),
+      issuedQuantity: quantityValue(line.quantity_issued),
+    })),
+    timeline,
   }
 }
 
-function validateRequisitionData(
-  data: NewRequisitionData,
-): string | undefined {
-  if (!data.department.trim()) return 'Select a requesting department.'
-  if (!data.reason.trim()) return 'Enter a reason for this requisition.'
-  if (data.lines.length === 0) return 'Add at least one stock item.'
+function formatRequestNotes(data: NewRequisitionData): string {
+  const reason = data.reason.trim()
+  const remarks = data.remarks.trim()
+  return remarks ? `${reason}\n\nRemarks: ${remarks}` : reason
+}
 
-  for (const line of data.lines) {
-    if (!Number.isSafeInteger(line.requestedQuantity) || line.requestedQuantity <= 0) {
-      return `Enter a positive whole-number quantity for ${line.partNumber}.`
-    }
-  }
+function errorMessage(error: unknown): string {
+  if (error instanceof ApiError || error instanceof Error) return error.message
+  return 'The requisition request failed.'
+}
 
-  return undefined
+function isReadAllowed(hasPermission: (permission: string) => boolean): boolean {
+  return (
+    hasPermission('requisitions:read') ||
+    hasPermission('requisitions:read_own') ||
+    hasPermission('requisitions:read_approved')
+  )
 }
 
 export function RequisitionProvider({ children }: { children: ReactNode }) {
-  const [requisitions, setRequisitions] =
-    useState<Requisition[]>(initialRequisitions)
-  const { items, deductStock } = useInventory()
-  const { can, role } = useDemoRole()
-
-  const createRequisition = useCallback(
-    (
-      data: NewRequisitionData,
-      status: 'Draft' | 'Pending Approval',
-    ): RequisitionResult => {
-      if (!can('requisitions:manage')) {
-        return { ok: false, error: 'Your current demo role cannot create requisitions.' }
-      }
-
-      const error = validateRequisitionData(data)
-      if (error) return { ok: false, error }
-
-      const now = new Date().toISOString()
-      const number = nextRequisitionNumber++
-      const reference = `REQ-${new Date().getFullYear()}-${String(number).padStart(3, '0')}`
-      const id = `req-demo-${number}`
-      const timeline = [
-        makeEvent('Draft', 'Draft requisition saved.', data.requestedBy),
-      ]
-
-      if (status === 'Pending Approval') {
-        timeline.push(
-          makeEvent('Submitted', 'Requisition submitted for review.', data.requestedBy),
-          makeEvent('Pending Approval', 'Moved to the procurement approval queue.', 'System'),
-        )
-      }
-
-      const requisition: Requisition = {
-        ...data,
-        id,
-        reference,
-        createdAt: now,
-        status,
-        lines: data.lines.map((line) => ({ ...line, issuedQuantity: 0 })),
-        timeline,
-      }
-
-      setRequisitions((current) => [requisition, ...current])
-      return { ok: true, requisition }
-    },
-    [can],
+  const queryClient = useQueryClient()
+  const { user } = useAuth()
+  const { hasPermission } = usePermissions()
+  const canReadRequisitions = isReadAllowed(hasPermission)
+  const requisitionsQuery = useQuery({
+    queryKey: ['requisitions', 'list', user?.id],
+    queryFn: ({ signal }) => getAllRequisitions(undefined, signal),
+    enabled: canReadRequisitions,
+  })
+  const pendingApprovalQuery = useQuery({
+    queryKey: ['requisitions', 'pending-approval', user?.id],
+    queryFn: ({ signal }) => getPendingRequisitions(signal),
+    enabled: hasPermission('requisitions:approve'),
+  })
+  const requisitions = useMemo(
+    () => (requisitionsQuery.data ?? []).map(mapRequisition),
+    [requisitionsQuery.data],
+  )
+  const pendingApprovalRequisitions = useMemo(
+    () => (pendingApprovalQuery.data ?? []).map(mapRequisition),
+    [pendingApprovalQuery.data],
   )
 
+  const refreshRequisitions = useCallback(async () => {
+    await queryClient.invalidateQueries({ queryKey: ['requisitions'] })
+    await queryClient.invalidateQueries({ queryKey: ['inventory'] })
+  }, [queryClient])
+
   const saveDraft = useCallback(
-    (data: NewRequisitionData) => createRequisition(data, 'Draft'),
-    [createRequisition],
+    async (data: NewRequisitionData): Promise<RequisitionResult> => {
+      try {
+        const record = await createRequisitionRequest({
+          department_id: data.departmentId,
+          items: data.lines.map((line) => ({
+            item_id: line.itemId,
+            quantity_requested: line.requestedQuantity,
+          })),
+          notes: formatRequestNotes(data),
+        })
+        await refreshRequisitions()
+        return { ok: true, requisition: mapRequisition(record) }
+      } catch (error) {
+        return { ok: false, error: errorMessage(error) }
+      }
+    },
+    [refreshRequisitions],
+  )
+
+  const submitDraft = useCallback(
+    async (id: string): Promise<RequisitionActionResult> => {
+      try {
+        await submitRequisitionRequest(id)
+        await refreshRequisitions()
+        return { ok: true }
+      } catch (error) {
+        return { ok: false, error: errorMessage(error) }
+      }
+    },
+    [refreshRequisitions],
   )
 
   const submitRequisition = useCallback(
-    (data: NewRequisitionData) => createRequisition(data, 'Pending Approval'),
-    [createRequisition],
+    async (data: NewRequisitionData): Promise<RequisitionResult> => {
+      let created: RequisitionRecord | undefined
+      try {
+        created = await createRequisitionRequest({
+          department_id: data.departmentId,
+          items: data.lines.map((line) => ({
+            item_id: line.itemId,
+            quantity_requested: line.requestedQuantity,
+          })),
+          notes: formatRequestNotes(data),
+        })
+        const submitted = await submitRequisitionRequest(created.id)
+        await refreshRequisitions()
+        return { ok: true, requisition: mapRequisition(submitted) }
+      } catch (error) {
+        if (created) await refreshRequisitions()
+        return { ok: false, error: errorMessage(error) }
+      }
+    },
+    [refreshRequisitions],
   )
 
-  const setStatus = useCallback(
-    (
-      id: string,
-      status: RequisitionStatus,
-      description: string,
-      actor: string,
-    ): RequisitionActionResult => {
-      const requisition = requisitions.find((record) => record.id === id)
-      if (!requisition) return { ok: false, error: 'Requisition not found.' }
-
-      setRequisitions((current) =>
-        current.map((record) =>
-          record.id === id
-            ? {
-                ...record,
-                status,
-                timeline: [
-                  ...record.timeline,
-                  makeEvent(status, description, actor),
-                ],
-              }
-            : record,
-        ),
-      )
-      return { ok: true as const }
+  const approve = useCallback(
+    async (id: string, comments = ''): Promise<RequisitionActionResult> => {
+      try {
+        await approveRequisitionRequest(id, comments.trim() || null)
+        await refreshRequisitions()
+        return { ok: true }
+      } catch (error) {
+        return { ok: false, error: errorMessage(error) }
+      }
     },
-    [requisitions],
+    [refreshRequisitions],
   )
 
-  const approveRequisition = useCallback(
-    (id: string) => {
-      if (!can('requisitions:approve')) {
-        return { ok: false as const, error: 'Your current demo role cannot approve requisitions.' }
+  const reject = useCallback(
+    async (id: string, reason: string): Promise<RequisitionActionResult> => {
+      try {
+        await rejectRequisitionRequest(id, reason.trim())
+        await refreshRequisitions()
+        return { ok: true }
+      } catch (error) {
+        return { ok: false, error: errorMessage(error) }
       }
-
-      const requisition = requisitions.find((record) => record.id === id)
-      if (!requisition) return { ok: false as const, error: 'Requisition not found.' }
-      if (!isAwaitingApproval(requisition.status)) {
-        return { ok: false as const, error: 'Only submitted requisitions can be approved.' }
-      }
-
-      return setStatus(id, 'Approved', 'Approved for stores issuing.', role)
     },
-    [can, requisitions, role, setStatus],
-  )
-
-  const rejectRequisition = useCallback(
-    (id: string, reason: string) => {
-      if (!can('requisitions:approve')) {
-        return { ok: false as const, error: 'Your current demo role cannot reject requisitions.' }
-      }
-
-      const requisition = requisitions.find((record) => record.id === id)
-      if (!requisition) return { ok: false as const, error: 'Requisition not found.' }
-      if (!isAwaitingApproval(requisition.status)) {
-        return { ok: false as const, error: 'Only submitted requisitions can be rejected.' }
-      }
-      const trimmedReason = reason.trim()
-      if (!trimmedReason) {
-        return { ok: false as const, error: 'Enter a reason for rejecting this requisition.' }
-      }
-
-      setRequisitions((current) =>
-        current.map((record) =>
-          record.id === id
-            ? {
-                ...record,
-                status: 'Rejected',
-                rejectionReason: trimmedReason,
-                timeline: [
-                  ...record.timeline,
-                  makeEvent('Rejected', trimmedReason, role),
-                ],
-              }
-            : record,
-        ),
-      )
-      return { ok: true as const }
-    },
-    [can, requisitions, role],
+    [refreshRequisitions],
   )
 
   const confirmIssue = useCallback(
-    (
+    async (
       id: string,
-      issues: { lineId: string; quantity: number }[],
+      issues: IssueLineInput[],
       remarks: string,
-    ): RequisitionActionResult => {
-      if (!can('stock:issue')) {
-        return { ok: false, error: 'Your current demo role cannot issue stock.' }
-      }
-
-      const requisition = requisitions.find((record) => record.id === id)
-      if (!requisition) return { ok: false, error: 'Requisition not found.' }
-      if (requisition.status !== 'Approved' && requisition.status !== 'Partially Issued') {
-        return { ok: false, error: 'Only approved requisitions can be physically issued.' }
-      }
-
-      const issueByLine = new Map(issues.map((issue) => [issue.lineId, issue.quantity]))
-      const deductions: { itemId: string; quantity: number }[] = []
-      const updatedLines: RequisitionLine[] = []
-      let totalIssued = 0
-
-      for (const line of requisition.lines) {
-        const quantity = issueByLine.get(line.id) ?? 0
-        if (!Number.isSafeInteger(quantity) || quantity < 0) {
-          return {
-            ok: false,
-            error: `Enter a whole-number quantity equal to or above zero for ${line.partNumber}.`,
-          }
+      pendingIssueId?: string,
+    ): Promise<RequisitionActionResult> => {
+      let issueId = pendingIssueId
+      try {
+        if (!issueId) {
+          const draft = await createStockIssue({
+            requisition_id: id,
+            items: issues
+              .filter((line) => line.quantity > 0)
+              .map((line) => ({
+                requisition_item_id: line.lineId,
+                quantity_issued: line.quantity,
+                store_id: line.storeId,
+                bin_location_id: line.binLocationId,
+                remarks: remarks.trim() || null,
+              })),
+            remarks: remarks.trim() || null,
+          })
+          issueId = draft.id
         }
 
-        const remaining = line.requestedQuantity - line.issuedQuantity
-        if (quantity > remaining) {
-          return {
-            ok: false,
-            error: `Issue quantity for ${line.partNumber} cannot exceed the ${remaining} remaining requested.`,
-          }
-        }
-
-        if (quantity > 0) {
-          const item = items.find((record) => record.id === line.itemId)
-          if (!item) {
-            return { ok: false, error: `Inventory item ${line.partNumber} was not found.` }
-          }
-          if (quantity > item.currentQuantity) {
+        let postedIssue: StockIssueRecord
+        try {
+          postedIssue = await confirmStockIssue(issueId)
+        } catch (confirmationError) {
+          try {
+            const currentIssue = await getStockIssue(issueId)
+            if (currentIssue.posted_at) {
+              postedIssue = currentIssue
+            } else {
+              return {
+                ok: false,
+                error: errorMessage(confirmationError),
+                pendingIssueId: issueId,
+              }
+            }
+          } catch (verificationError) {
             return {
               ok: false,
-              error: `Only ${item.currentQuantity} ${item.unit} of ${line.partNumber} are currently available.`,
+              error: `${errorMessage(confirmationError)} Confirmation status could not be verified: ${errorMessage(verificationError)}`,
+              pendingIssueId: issueId,
             }
           }
-          deductions.push({ itemId: line.itemId, quantity })
-          totalIssued += quantity
         }
-
-        updatedLines.push({
-          ...line,
-          issuedQuantity: line.issuedQuantity + quantity,
-        })
+        await refreshRequisitions()
+        await queryClient.invalidateQueries({ queryKey: ['stock-issues', id] })
+        return { ok: true, issue: postedIssue }
+      } catch (error) {
+        return {
+          ok: false,
+          error: errorMessage(error),
+          pendingIssueId: issueId,
+        }
       }
-
-      if (totalIssued === 0) {
-        return { ok: false, error: 'Enter at least one positive quantity to issue.' }
-      }
-
-      const deductionResult = deductStock(deductions)
-      if (!deductionResult.ok) return deductionResult
-
-      const isFullyIssued = updatedLines.every(
-        (line) => line.issuedQuantity >= line.requestedQuantity,
-      )
-      const status: RequisitionStatus = isFullyIssued
-        ? 'Issued'
-        : 'Partially Issued'
-      const details = `Stores confirmed physical issue across ${deductions.length} requisition line${deductions.length === 1 ? '' : 's'}.`
-      const description = remarks.trim()
-        ? `${details} Remarks: ${remarks.trim()}`
-        : details
-
-      setRequisitions((current) =>
-        current.map((record) =>
-          record.id === id
-            ? {
-                ...record,
-                lines: updatedLines,
-                status,
-                timeline: [
-                  ...record.timeline,
-                  makeEvent(status, description, role),
-                ],
-              }
-            : record,
-        ),
-      )
-      return { ok: true }
     },
-    [can, deductStock, items, requisitions, role],
-  )
-
-  const completeRequisition = useCallback(
-    (id: string) => {
-      if (!can('stock:issue')) {
-        return { ok: false as const, error: 'Your current demo role cannot complete requisitions.' }
-      }
-
-      const requisition = requisitions.find((record) => record.id === id)
-      if (!requisition) return { ok: false as const, error: 'Requisition not found.' }
-      if (requisition.status !== 'Issued') {
-        return { ok: false as const, error: 'Only fully issued requisitions can be completed.' }
-      }
-
-      return setStatus(id, 'Completed', 'Requisition marked complete.', role)
-    },
-    [can, requisitions, role, setStatus],
+    [queryClient, refreshRequisitions],
   )
 
   const value = useMemo(
     () => ({
       requisitions,
+      pendingApprovalRequisitions,
+      isLoading:
+        (canReadRequisitions && requisitionsQuery.isPending) ||
+        (hasPermission('requisitions:approve') && pendingApprovalQuery.isPending),
+      error: requisitionsQuery.error ?? pendingApprovalQuery.error,
       saveDraft,
       submitRequisition,
-      approveRequisition,
-      rejectRequisition,
+      submitDraft,
+      approveRequisition: approve,
+      rejectRequisition: reject,
       confirmIssue,
-      completeRequisition,
     }),
     [
       requisitions,
+      pendingApprovalRequisitions,
+      canReadRequisitions,
+      hasPermission,
+      requisitionsQuery.isPending,
+      requisitionsQuery.error,
+      pendingApprovalQuery.isPending,
+      pendingApprovalQuery.error,
       saveDraft,
       submitRequisition,
-      approveRequisition,
-      rejectRequisition,
+      submitDraft,
+      approve,
+      reject,
       confirmIssue,
-      completeRequisition,
     ],
   )
 

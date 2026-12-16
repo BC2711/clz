@@ -13,6 +13,7 @@ from app.modules.identity.dependencies import (
     require_any_permission,
     require_permission,
 )
+from app.modules.identity.models import User
 from app.modules.stock_control.adjustment_service import (
     approve_adjustment,
     create_adjustment,
@@ -55,9 +56,18 @@ def _remote_address(request: Request) -> str | None:
     return request.client.host if request.client is not None else None
 
 
-def _response(adjustment: StockAdjustment) -> StockAdjustmentResponse:
+def _response(session: Session, adjustment: StockAdjustment) -> StockAdjustmentResponse:
+    preparer = session.get(User, adjustment.created_by_id)
+    if preparer is None:
+        raise RuntimeError("A stock adjustment references a missing preparer.")
+    approver = (
+        session.get(User, adjustment.approved_by_id)
+        if adjustment.approved_by_id is not None
+        else None
+    )
     return StockAdjustmentResponse(
         id=adjustment.id,
+        reference=f"ADJ-{adjustment.id.hex[:12].upper()}",
         item_id=adjustment.item_id,
         store_id=adjustment.store_id,
         bin_location_id=adjustment.bin_location_id,
@@ -67,7 +77,9 @@ def _response(adjustment: StockAdjustment) -> StockAdjustmentResponse:
         reason=adjustment.reason,
         status=adjustment.status,
         prepared_by_id=adjustment.created_by_id,
+        prepared_by_display_name=preparer.display_name,
         approved_by_id=adjustment.approved_by_id,
+        approved_by_display_name=approver.display_name if approver is not None else None,
         approved_at=adjustment.approved_at,
         approval_comments=adjustment.approval_comments,
         posted_at=adjustment.posted_at,
@@ -90,12 +102,13 @@ def create_adjustment_endpoint(
     actor: AdjustmentManager,
 ) -> StockAdjustmentResponse:
     return _response(
+        session,
         create_adjustment(
             session,
             payload=payload,
             actor=actor,
             remote_address=_remote_address(request),
-        )
+        ),
     )
 
 
@@ -123,7 +136,7 @@ def list_adjustments_endpoint(
         limit=limit,
     )
     return StockAdjustmentPage(
-        items=[_response(row) for row in rows],
+        items=[_response(session, row) for row in rows],
         offset=offset,
         limit=limit,
         total=total,
@@ -151,7 +164,7 @@ def list_pending_adjustments_endpoint(
         limit=limit,
     )
     return StockAdjustmentPage(
-        items=[_response(row) for row in rows],
+        items=[_response(session, row) for row in rows],
         offset=offset,
         limit=limit,
         total=total,
@@ -169,7 +182,7 @@ def get_adjustment_endpoint(
     actor: AdjustmentReader,
 ) -> StockAdjustmentResponse:
     del actor
-    return _response(get_adjustment(session, adjustment_id))
+    return _response(session, get_adjustment(session, adjustment_id))
 
 
 @router.post(
@@ -185,13 +198,14 @@ def approve_adjustment_endpoint(
     actor: AdjustmentApprover,
 ) -> StockAdjustmentResponse:
     return _response(
+        session,
         approve_adjustment(
             session,
             adjustment_id=adjustment_id,
             payload=payload,
             actor=actor,
             remote_address=_remote_address(request),
-        )
+        ),
     )
 
 
@@ -207,10 +221,11 @@ def post_adjustment_endpoint(
     actor: AdjustmentManager,
 ) -> StockAdjustmentResponse:
     return _response(
+        session,
         post_adjustment(
             session,
             adjustment_id=adjustment_id,
             actor=actor,
             remote_address=_remote_address(request),
-        )
+        ),
     )

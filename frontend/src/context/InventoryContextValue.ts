@@ -1,11 +1,6 @@
 import { createContext } from 'react'
 import type { InventoryItem } from '../data/mockInventory'
 
-export type InventoryItemFields = Omit<
-  InventoryItem,
-  'id' | 'currentQuantity' | 'unitValueZmw'
->
-
 export interface StockDeduction {
   itemId: string
   quantity: number
@@ -19,14 +14,10 @@ export type StockAdjustmentResult =
   | { ok: true }
   | { ok: false; error: string }
 
-export type InventoryItemMutationResult =
-  | { ok: true; item: InventoryItem }
-  | { ok: false; error: string }
-
 interface InventoryContextValue {
   items: InventoryItem[]
-  createItem: (fields: InventoryItemFields) => InventoryItemMutationResult
-  updateItem: (id: string, fields: InventoryItemFields) => InventoryItemMutationResult
+  isLoading: boolean
+  error: Error | null
   deductStock: (deductions: StockDeduction[]) => StockDeductionResult
   transferToQuarantine: (
     itemId: string,

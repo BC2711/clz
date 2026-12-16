@@ -1,57 +1,92 @@
-import { useMemo, useState } from 'react'
+import { useState } from 'react'
 import type { FormEvent } from 'react'
-import { ArrowLeft, Plus, X } from 'lucide-react'
+import { ArrowLeft } from 'lucide-react'
+import { useQuery } from '@tanstack/react-query'
 import { Link, useNavigate } from 'react-router-dom'
 import { PageState } from '../../components/ui/PageState'
-import { useInventory } from '../../context/useInventory'
+import { useAuth } from '../../context/useAuth'
 import { useStocktakes } from '../../context/useStocktakes'
-import { inventoryCategories, inventoryStores } from '../../data/mockInventory'
+import {
+  getInventoryCategories,
+  getInventoryStores,
+} from '../../services/api/inventory'
 
 export function StocktakeCreatePage() {
   const navigate = useNavigate()
-  const { items } = useInventory()
+  const { user } = useAuth()
   const { createStocktake } = useStocktakes()
-  const [store, setStore] = useState(inventoryStores[0] ?? '')
-  const [categories, setCategories] = useState<string[]>([])
-  const [counters, setCounters] = useState([''])
-  const [createdBy, setCreatedBy] = useState('')
+  const storesQuery = useQuery({
+    queryKey: ['inventory', 'stores'],
+    queryFn: ({ signal }) => getInventoryStores(false, signal),
+  })
+  const categoriesQuery = useQuery({
+    queryKey: ['inventory', 'categories'],
+    queryFn: ({ signal }) => getInventoryCategories(false, signal),
+  })
+  const [storeId, setStoreId] = useState('')
+  const [categoryIds, setCategoryIds] = useState<string[]>([])
+  const [notes, setNotes] = useState('')
   const [error, setError] = useState('')
+  const [saving, setSaving] = useState(false)
 
-  const availableCategories = useMemo(
-    () => inventoryCategories.filter((category) =>
-      items.some((item) => item.store === store && item.category === category),
-    ),
-    [items, store],
-  )
-  const includedItems = items.filter(
-    (item) => item.store === store && categories.includes(item.category),
+  const stores = storesQuery.data ?? []
+  const store = stores.find((record) => record.id === storeId) ?? stores[0]
+  const categories = categoriesQuery.data ?? []
+  const selectedCategories = categories.filter((category) =>
+    categoryIds.includes(category.id),
   )
 
-  const toggleCategory = (category: string) => {
-    setCategories((current) =>
-      current.includes(category)
-        ? current.filter((value) => value !== category)
-        : [...current, category],
+  const toggleCategory = (categoryId: string) => {
+    setCategoryIds((current) =>
+      current.includes(categoryId)
+        ? current.filter((value) => value !== categoryId)
+        : [...current, categoryId],
     )
   }
 
-  const saveSession = (event: FormEvent<HTMLFormElement>) => {
+  const saveSession = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
-    const assignedCounters = counters.map((counter) => counter.trim()).filter(Boolean)
+    setError('')
     if (!store) return setError('Select a store.')
-    if (categories.length === 0) return setError('Select at least one category.')
-    if (includedItems.length === 0) return setError('No inventory items match this store and category selection.')
-    if (assignedCounters.length === 0) return setError('Assign at least one stock counter.')
-    if (!createdBy.trim()) return setError('Enter the person creating this session.')
+    if (selectedCategories.length === 0) {
+      return setError('Select at least one category.')
+    }
+    if (!user?.id) {
+      return setError('Your authenticated account could not be identified.')
+    }
 
-    const session = createStocktake({
-      store,
-      categories,
-      counters: assignedCounters,
-      createdBy: createdBy.trim(),
-      itemIds: includedItems.map((item) => item.id),
-    })
-    navigate(`/stocktakes/${session.id}`)
+    setSaving(true)
+    try {
+      const session = await createStocktake({
+        store_id: store.id,
+        category_ids: selectedCategories.map((category) => category.id),
+        counter_ids: [user.id],
+        notes: notes.trim() || null,
+      })
+      navigate(`/stocktakes/${session.id}`)
+    } catch (requestError) {
+      setError(
+        requestError instanceof Error
+          ? requestError.message
+          : 'The stocktake session could not be created.',
+      )
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const loadError = storesQuery.error ?? categoriesQuery.error
+  if (storesQuery.isPending || categoriesQuery.isPending) {
+    return <PageState kind="loading" title="Loading stocktake setup data" />
+  }
+  if (loadError) {
+    return (
+      <PageState
+        kind="error"
+        title="Stocktake setup data could not be loaded"
+        description={loadError.message}
+      />
+    )
   }
 
   return (
@@ -60,25 +95,28 @@ export function StocktakeCreatePage() {
         <div>
           <div className="eyebrow">STOCKTAKE SETUP</div>
           <h1>Create stocktake session</h1>
-          <p>Choose the scope and assign counters before opening the blind count.</p>
+          <p>Choose the scope and create a server-backed session before starting the blind count.</p>
         </div>
-        <span className="workflow-demo-label">DEMO WORKFLOW</span>
       </div>
       <PageState
         kind="success"
         title="First count is blind"
-        description="Assigned counters will not see system quantities. Verification reveals the system balance only after the blind count is submitted."
+        description="System quantities are captured by the backend but never returned by the blind-count endpoint."
       />
       {error && <div className="workflow-error" role="alert">{error}</div>}
-      {items.length === 0 ? (
+      {stores.length === 0 || categories.length === 0 ? (
         <section className="transaction-panel">
-          <PageState kind="error" title="No inventory to count" description="Add inventory records before creating a stocktake session." />
+          <PageState
+            kind="error"
+            title="Stocktake setup options are unavailable"
+            description="Create an active store and at least one active category before creating a stocktake."
+          />
           <Link className="inventory-button inventory-button--secondary" to="/stocktakes">
             <ArrowLeft size={15} /> Back to stocktakes
           </Link>
         </section>
       ) : (
-        <form className="transaction-panel stocktake-setup-form" onSubmit={saveSession} noValidate>
+        <form className="transaction-panel stocktake-setup-form" onSubmit={(event) => void saveSession(event)} noValidate>
           <div className="transaction-panel-heading">
             <div>
               <span className="transaction-kicker">SESSION DETAILS</span>
@@ -89,74 +127,59 @@ export function StocktakeCreatePage() {
             <label className="workflow-field">
               <span>Store <b>*</b></span>
               <select
-                value={store}
-                onChange={(event) => {
-                  setStore(event.target.value)
-                  setCategories([])
-                }}
+                value={store?.id ?? ''}
+                onChange={(event) => setStoreId(event.target.value)}
+                required
               >
-                {inventoryStores.map((location) => <option key={location}>{location}</option>)}
+                {stores.map((record) => (
+                  <option key={record.id} value={record.id}>{record.name}</option>
+                ))}
               </select>
             </label>
             <label className="workflow-field">
-              <span>Created by <b>*</b></span>
-              <input value={createdBy} onChange={(event) => setCreatedBy(event.target.value)} />
+              <span>Assigned counter</span>
+              <input value={user?.display_name ?? ''} readOnly aria-readonly="true" />
+              <small>The signed-in stocktake manager will record this session&#39;s counts.</small>
             </label>
             <div className="workflow-field stocktake-category-field">
               <span>Categories <b>*</b></span>
               <div className="stocktake-category-list">
-                {availableCategories.length ? availableCategories.map((category) => (
-                  <label key={category}>
+                {categories.map((category) => (
+                  <label key={category.id}>
                     <input
                       type="checkbox"
-                      checked={categories.includes(category)}
-                      onChange={() => toggleCategory(category)}
+                      checked={categoryIds.includes(category.id)}
+                      onChange={() => toggleCategory(category.id)}
                     />
-                    <span>{category}</span>
+                    <span>{category.name}</span>
                   </label>
-                )) : <p>No categories are available for this store.</p>}
-              </div>
-            </div>
-            <div className="workflow-field stocktake-counters-field">
-              <span>Assigned stock counters <b>*</b></span>
-              <div className="stocktake-counter-list">
-                {counters.map((counter, index) => (
-                  <div className="stocktake-counter-row" key={`counter-${index}`}>
-                    <label className="sr-only" htmlFor={`counter-${index}`}>Counter {index + 1} name</label>
-                    <input
-                      id={`counter-${index}`}
-                      value={counter}
-                      placeholder="Counter name"
-                      onChange={(event) => setCounters((current) =>
-                        current.map((value, row) => row === index ? event.target.value : value),
-                      )}
-                    />
-                    <button
-                      className="icon-button"
-                      type="button"
-                      aria-label={`Remove counter ${index + 1}`}
-                      disabled={counters.length === 1}
-                      onClick={() => setCounters((current) => current.filter((_, row) => row !== index))}
-                    >
-                      <X size={15} />
-                    </button>
-                  </div>
                 ))}
-                <button className="inventory-button inventory-button--secondary" type="button" onClick={() => setCounters((current) => [...current, ''])}>
-                  <Plus size={14} /> Add counter
-                </button>
               </div>
             </div>
+            <label className="workflow-field">
+              <span>Session notes</span>
+              <textarea
+                rows={3}
+                value={notes}
+                onChange={(event) => setNotes(event.target.value)}
+              />
+            </label>
           </div>
           <div className="stocktake-scope-summary">
-            <strong>{includedItems.length} items in this session</strong>
-            <span>Only items matching the selected store and categories will be included. System stock remains hidden during first count.</span>
+            <strong>{selectedCategories.length} categories selected</strong>
+            <span>Count lines and system snapshots are generated when the session is started.</span>
           </div>
           <div className="transaction-form-footer">
-            <p>The session is created in this tab only; completing counts will not change balances.</p>
+            <p>Creating a stocktake does not modify any stock balance.</p>
             <div>
               <Link className="inventory-button inventory-button--secondary" to="/stocktakes">Cancel</Link>
-              <button className="inventory-button inventory-button--primary" type="submit">Create session</button>
+              <button
+                className="inventory-button inventory-button--primary"
+                type="submit"
+                disabled={saving}
+              >
+                {saving ? 'Creating…' : 'Create session'}
+              </button>
             </div>
           </div>
         </form>

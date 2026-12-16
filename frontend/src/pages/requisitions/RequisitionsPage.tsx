@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react'
+import { useQuery } from '@tanstack/react-query'
 import {
   Eye,
   Plus,
@@ -10,15 +11,27 @@ import {
 import { PageState } from '../../components/ui/PageState'
 import { RequisitionStatusBadge } from '../../components/requisitions/RequisitionStatusBadge'
 import { RequisitionTimeline } from '../../components/requisitions/RequisitionTimeline'
-import { useDemoRole } from '../../context/useDemoRole'
 import { useInventory } from '../../context/useInventory'
 import { useRequisitions } from '../../context/useRequisitions'
-import { requisitionDepartments } from '../../data/mockRequisitions'
+import { useAuth } from '../../context/useAuth'
+import { usePermissions } from '../../context/usePermissions'
 import type {
   Requisition,
   RequisitionLine,
 } from '../../data/mockRequisitions'
 import type { InventoryItem } from '../../data/mockInventory'
+import { getDepartment } from '../../services/api/departments'
+import {
+  getInventoryCategories,
+  getInventoryItems,
+  getInventoryStores,
+  getInventoryUnits,
+} from '../../services/api/inventory'
+import { mapInventoryListEntry } from '../../services/api/inventoryMapper'
+import {
+  getRequisitionApprovals,
+  getRequisitionHistory,
+} from '../../services/api/requisitions'
 
 interface DraftLine extends RequisitionLine {}
 
@@ -61,6 +74,15 @@ function RequisitionDetails({
   inventory: InventoryItem[]
   onClose: () => void
 }) {
+  const approvalsQuery = useQuery({
+    queryKey: ['requisitions', requisition.id, 'approvals'],
+    queryFn: ({ signal }) => getRequisitionApprovals(requisition.id, signal),
+  })
+  const historyQuery = useQuery({
+    queryKey: ['requisitions', requisition.id, 'history'],
+    queryFn: ({ signal }) => getRequisitionHistory(requisition.id, signal),
+  })
+
   return (
     <section className="requisition-details panel">
       <div className="requisition-panel-heading">
@@ -134,6 +156,35 @@ function RequisitionDetails({
         <div className="requisition-detail-timeline">
           <h3>Approval and issue timeline</h3>
           <RequisitionTimeline events={requisition.timeline} />
+          {approvalsQuery.isError || historyQuery.isError ? (
+            <PageState
+              kind="error"
+              title="Could not load workflow history"
+              description={(approvalsQuery.error ?? historyQuery.error)?.message}
+            />
+          ) : (
+            <div className="transaction-table-scroll">
+              <table className="transaction-table">
+                <thead><tr><th>TIME</th><th>ACTION</th><th>ACTOR</th></tr></thead>
+                <tbody>
+                  {(historyQuery.data ?? []).map((entry) => (
+                    <tr key={entry.id}>
+                      <td>{formatDate(entry.created_at)}</td>
+                      <td>{entry.action}</td>
+                      <td>{entry.actor_id ?? '—'}</td>
+                    </tr>
+                  ))}
+                  {(approvalsQuery.data ?? []).map((entry) => (
+                    <tr key={`approval-${entry.id}`}>
+                      <td>{formatDate(entry.decided_at)}</td>
+                      <td>{entry.decision}{entry.comments ? `: ${entry.comments}` : ''}</td>
+                      <td>{entry.approver_display_name}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
         </div>
       </div>
     </section>
@@ -141,12 +192,27 @@ function RequisitionDetails({
 }
 
 export function RequisitionsPage() {
-  const { can } = useDemoRole()
+  const { user } = useAuth()
+  const { hasPermission } = usePermissions()
+  const canCreate = hasPermission('requisitions:create')
+  const canSearchInventory =
+    hasPermission('inventory:search') || hasPermission('inventory:read')
   const { items: inventory } = useInventory()
-  const { requisitions, saveDraft, submitRequisition } = useRequisitions()
-  const [department, setDepartment] = useState(requisitionDepartments[0])
+  const {
+    requisitions,
+    isLoading: requisitionsLoading,
+    error: requisitionsError,
+    saveDraft,
+    submitRequisition,
+  } = useRequisitions()
+  const departmentIds = user?.department_ids ?? []
+  const [departmentId, setDepartmentId] = useState(departmentIds[0] ?? '')
+  const selectedDepartmentId = departmentIds.includes(departmentId)
+    ? departmentId
+    : departmentIds[0] ?? ''
   const [searchItems, setSearchItems] = useState('')
   const [selectedItemId, setSelectedItemId] = useState('')
+  const [knownItems, setKnownItems] = useState<Record<string, InventoryItem>>({})
   const [quantity, setQuantity] = useState('1')
   const [draftLines, setDraftLines] = useState<DraftLine[]>([])
   const [reason, setReason] = useState('')
@@ -156,11 +222,72 @@ export function RequisitionsPage() {
   const [selectedRequestId, setSelectedRequestId] = useState<string | null>(null)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
+  const [submitting, setSubmitting] = useState(false)
 
-  const selectedItem = inventory.find((item) => item.id === selectedItemId)
+  const departmentsQuery = useQuery({
+    queryKey: ['departments', 'assigned', user?.id, departmentIds],
+    queryFn: async ({ signal }) =>
+      Promise.all(departmentIds.map((id) => getDepartment(id, signal))),
+    enabled: departmentIds.length > 0,
+  })
+  const categoriesQuery = useQuery({
+    queryKey: ['inventory', 'categories'],
+    queryFn: ({ signal }) => getInventoryCategories(false, signal),
+    enabled: canSearchInventory,
+  })
+  const unitsQuery = useQuery({
+    queryKey: ['inventory', 'units'],
+    queryFn: ({ signal }) => getInventoryUnits(false, signal),
+    enabled: canSearchInventory,
+  })
+  const storesQuery = useQuery({
+    queryKey: ['inventory', 'stores'],
+    queryFn: ({ signal }) => getInventoryStores(false, signal),
+    enabled: canSearchInventory,
+  })
+  const normalizedItemSearch = searchItems.trim()
+  const itemSearchQuery = useQuery({
+    queryKey: ['inventory', 'requisition-search', normalizedItemSearch],
+    queryFn: ({ signal }) =>
+      getInventoryItems(
+        { search: normalizedItemSearch, offset: 0, limit: 50 },
+        signal,
+      ),
+    enabled: canSearchInventory && Boolean(normalizedItemSearch),
+  })
+  const searchResults = useMemo(
+    () =>
+      (itemSearchQuery.data?.items ?? []).map((entry) =>
+        mapInventoryListEntry(entry, {
+          categories: categoriesQuery.data ?? [],
+          units: unitsQuery.data ?? [],
+          stores: storesQuery.data ?? [],
+        }),
+      ),
+    [
+      itemSearchQuery.data?.items,
+      categoriesQuery.data,
+      unitsQuery.data,
+      storesQuery.data,
+    ],
+  )
+  const inventoryById = useMemo(() => {
+    const records = new Map(
+      [...inventory, ...Object.values(knownItems), ...searchResults].map((item) => [
+        item.id,
+        item,
+      ]),
+    )
+    return records
+  }, [inventory, knownItems, searchResults])
+  const inventoryRecords = useMemo(
+    () => [...inventory, ...Object.values(knownItems)],
+    [inventory, knownItems],
+  )
+  const selectedItem = inventoryById.get(selectedItemId)
   const availableItems = useMemo(() => {
     const query = searchItems.trim().toLocaleLowerCase()
-    return inventory
+    return searchResults
       .filter((item) =>
         !query ||
         item.partNumber.toLocaleLowerCase().includes(query) ||
@@ -168,7 +295,7 @@ export function RequisitionsPage() {
         item.category.toLocaleLowerCase().includes(query),
       )
       .slice(0, 6)
-  }, [inventory, searchItems])
+  }, [searchResults, searchItems])
 
   const visibleRequests = useMemo(() => {
     const query = searchRequests.trim().toLocaleLowerCase()
@@ -186,6 +313,8 @@ export function RequisitionsPage() {
   const selectedRequest = requisitions.find(
     (request) => request.id === selectedRequestId,
   )
+  const catalogError =
+    categoriesQuery.error ?? unitsQuery.error ?? storesQuery.error
 
   const addItem = () => {
     const requestedQuantity = Number(quantity)
@@ -193,10 +322,11 @@ export function RequisitionsPage() {
       setError('Select an inventory item to add.')
       return
     }
-    if (!Number.isSafeInteger(requestedQuantity) || requestedQuantity <= 0) {
-      setError('Enter a positive whole-number requested quantity.')
+    if (!Number.isFinite(requestedQuantity) || requestedQuantity <= 0) {
+      setError('Enter a positive requested quantity.')
       return
     }
+    setKnownItems((current) => ({ ...current, [selectedItem.id]: selectedItem }))
 
     setDraftLines((current) => {
       const existingLine = current.find((line) => line.itemId === selectedItem.id)
@@ -237,36 +367,48 @@ export function RequisitionsPage() {
     setError('')
   }
 
-  const submitForm = (asDraft: boolean) => {
-    const result = asDraft
-      ? saveDraft({
-          department,
-          requestedBy: 'Jordan Demo',
-          reason,
-          remarks,
-          lines: draftLines,
-        })
-      : submitRequisition({
-          department,
-          requestedBy: 'Jordan Demo',
-          reason,
-          remarks,
-          lines: draftLines,
-        })
-
-    if (!result.ok) {
-      setError(result.error)
-      setNotice('')
+  const submitForm = async (asDraft: boolean) => {
+    if (!selectedDepartmentId) {
+      setError('Your account is not assigned to a requesting department.')
+      return
+    }
+    if (draftLines.length === 0) {
+      setError('Add at least one stock item.')
+      return
+    }
+    if (!reason.trim()) {
+      setError('Enter a reason for this requisition.')
       return
     }
 
-    setSelectedRequestId(result.requisition.id)
-    setNotice(
-      asDraft
-        ? `${result.requisition.reference} saved as a draft in this tab.`
-        : `${result.requisition.reference} submitted to Procurement for approval.`,
-    )
-    clearForm()
+    const requestData = {
+      departmentId: selectedDepartmentId,
+      requestedBy: user?.display_name ?? '',
+      reason,
+      remarks,
+      lines: draftLines,
+    }
+    setSubmitting(true)
+    try {
+      const result = asDraft
+        ? await saveDraft(requestData)
+        : await submitRequisition(requestData)
+      if (!result.ok) {
+        setError(result.error)
+        setNotice('')
+        return
+      }
+
+      setSelectedRequestId(result.requisition.id)
+      setNotice(
+        asDraft
+          ? `${result.requisition.reference} saved as a draft.`
+          : `${result.requisition.reference} submitted to Procurement for approval.`,
+      )
+      clearForm()
+    } finally {
+      setSubmitting(false)
+    }
   }
 
   return (
@@ -277,17 +419,26 @@ export function RequisitionsPage() {
           <h1>Department requisitions</h1>
           <p>Request stock items and follow their approval and issuing progress.</p>
         </div>
-        <span className="workflow-demo-label">DEMO WORKFLOW</span>
       </div>
 
-      <PageState
-        kind="success"
-        title="Demo workflow only"
-        description="Requests and workflow actions are kept in this browser session. They are not submitted to a CLZ server."
-      />
+      {requisitionsLoading && <PageState kind="loading" title="Loading requisitions" />}
+      {requisitionsError && (
+        <PageState
+          kind="error"
+          title="Requisitions could not be loaded"
+          description={requisitionsError.message}
+        />
+      )}
+      {departmentsQuery.error && (
+        <PageState
+          kind="error"
+          title="Department information could not be loaded"
+          description={departmentsQuery.error.message}
+        />
+      )}
       {notice && <div className="workflow-notice" role="status">{notice}</div>}
 
-      {can('requisitions:manage') && (
+      {canCreate && selectedDepartmentId && (
       <section className="requisition-compose panel">
         <div className="requisition-panel-heading">
           <div>
@@ -301,11 +452,11 @@ export function RequisitionsPage() {
           <label className="workflow-field">
             <span>Requesting department <b>*</b></span>
             <select
-              value={department}
-              onChange={(event) => setDepartment(event.target.value)}
+              value={selectedDepartmentId}
+              onChange={(event) => setDepartmentId(event.target.value)}
             >
-              {requisitionDepartments.map((option) => (
-                <option key={option} value={option}>{option}</option>
+              {(departmentsQuery.data ?? []).map((department) => (
+                <option key={department.id} value={department.id}>{department.name}</option>
               ))}
             </select>
           </label>
@@ -324,12 +475,19 @@ export function RequisitionsPage() {
             </div>
             {searchItems && (
               <div className="requisition-item-options">
-                {availableItems.length > 0 ? (
+                {itemSearchQuery.isPending ? (
+                  <p className="requisition-item-options__empty">Searching live inventory…</p>
+                ) : itemSearchQuery.error ? (
+                  <p className="requisition-item-options__empty" role="alert">
+                    {itemSearchQuery.error.message}
+                  </p>
+                ) : availableItems.length > 0 ? (
                   availableItems.map((item) => (
                     <ItemOption
                       key={item.id}
                       item={item}
                       onSelect={() => {
+                        setKnownItems((current) => ({ ...current, [item.id]: item }))
                         setSelectedItemId(item.id)
                         setSearchItems('')
                       }}
@@ -364,7 +522,7 @@ export function RequisitionsPage() {
             <input
               type="number"
               min="1"
-              step="1"
+              step="0.000001"
               inputMode="numeric"
               value={quantity}
               onChange={(event) => setQuantity(event.target.value)}
@@ -397,7 +555,7 @@ export function RequisitionsPage() {
                 </thead>
                 <tbody>
                   {draftLines.map((line) => {
-                    const item = inventory.find((record) => record.id === line.itemId)
+                    const item = inventoryById.get(line.itemId)
                     return (
                       <tr key={line.id}>
                         <td>
@@ -433,6 +591,16 @@ export function RequisitionsPage() {
               description="Search stock above and add items to this requisition."
             />
           )}
+          {canCreate && !selectedDepartmentId && (
+            <PageState
+              kind="error"
+              title="No requesting department assigned"
+              description="Ask an administrator to assign your account to a department before creating a requisition."
+            />
+          )}
+          {canCreate && catalogError && (
+            <PageState kind="error" title="Inventory catalog could not be loaded" description={catalogError.message} />
+          )}
         </div>
 
         <div className="requisition-form-grid requisition-form-grid--notes">
@@ -463,16 +631,18 @@ export function RequisitionsPage() {
             <button
               className="inventory-button inventory-button--secondary"
               type="button"
+              disabled={submitting}
               onClick={() => submitForm(true)}
             >
-              <Save size={15} /> Save draft
+              <Save size={15} /> {submitting ? 'Saving…' : 'Save draft'}
             </button>
             <button
               className="inventory-button inventory-button--primary"
               type="button"
+              disabled={submitting}
               onClick={() => submitForm(false)}
             >
-              <Send size={15} /> Submit requisition
+              <Send size={15} /> {submitting ? 'Submitting…' : 'Submit requisition'}
             </button>
           </div>
         </div>
@@ -503,7 +673,7 @@ export function RequisitionsPage() {
               onChange={(event) => setStatusFilter(event.target.value)}
             >
               <option value="">All statuses</option>
-              {['Draft', 'Submitted', 'Pending Approval', 'Approved', 'Rejected', 'Partially Issued', 'Issued', 'Completed'].map((status) => (
+              {['Draft', 'Submitted', 'Pending Approval', 'Approved', 'Rejected', 'Partially Issued', 'Issued', 'Completed', 'Cancelled'].map((status) => (
                 <option key={status} value={status}>{status}</option>
               ))}
             </select>
@@ -550,7 +720,7 @@ export function RequisitionsPage() {
       {selectedRequest && (
         <RequisitionDetails
           requisition={selectedRequest}
-          inventory={inventory}
+          inventory={inventoryRecords}
           onClose={() => setSelectedRequestId(null)}
         />
       )}

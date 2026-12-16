@@ -1,16 +1,23 @@
 import { Search, X } from 'lucide-react'
 
+export interface InventoryFilterOption {
+  id: string
+  label: string
+}
+
 interface InventoryFiltersProps {
   search: string
   onSearchChange: (value: string) => void
   category: string
   onCategoryChange: (value: string) => void
-  categories: string[]
+  categories: InventoryFilterOption[]
   store: string
   onStoreChange: (value: string) => void
-  stores: string[]
+  stores: InventoryFilterOption[]
   lowStockOnly: boolean
   onLowStockChange: (value: boolean) => void
+  includeInactive?: boolean
+  onIncludeInactiveChange?: (value: boolean) => void
   onClear: () => void
 }
 
@@ -25,9 +32,13 @@ export function InventoryFilters({
   stores,
   lowStockOnly,
   onLowStockChange,
+  includeInactive = false,
+  onIncludeInactiveChange,
   onClear,
 }: InventoryFiltersProps) {
-  const hasFilters = Boolean(search || category || store || lowStockOnly)
+  const hasFilters = Boolean(
+    search || category || store || lowStockOnly || includeInactive,
+  )
 
   return (
     <section className="inventory-filters panel" aria-label="Inventory filters">
@@ -60,7 +71,7 @@ export function InventoryFilters({
         >
           <option value="">All categories</option>
           {categories.map((option) => (
-            <option value={option} key={option}>{option}</option>
+            <option value={option.id} key={option.id}>{option.label}</option>
           ))}
         </select>
       </label>
@@ -73,7 +84,7 @@ export function InventoryFilters({
         >
           <option value="">All stores</option>
           {stores.map((option) => (
-            <option value={option} key={option}>{option}</option>
+            <option value={option.id} key={option.id}>{option.label}</option>
           ))}
         </select>
       </label>
@@ -86,6 +97,17 @@ export function InventoryFilters({
         />
         <span>Low stock only</span>
       </label>
+
+      {onIncludeInactiveChange && (
+        <label className="inventory-low-stock-toggle">
+          <input
+            type="checkbox"
+            checked={includeInactive}
+            onChange={(event) => onIncludeInactiveChange(event.target.checked)}
+          />
+          <span>Include inactive items</span>
+        </label>
+      )}
 
       {hasFilters && (
         <button className="inventory-clear-filters" type="button" onClick={onClear}>

@@ -45,7 +45,7 @@ export const reportDefinitions: Record<ReportId, ReportDefinition> = {
   'departmental-stock': {
     id: 'departmental-stock',
     title: 'Departmental stock',
-    description: 'Illustrative issue quantities recorded against departments; departmental held balances are not connected.',
+    description: 'Posted issues and accepted returns summarized by department, item, and store.',
     permission: 'reports:departmental-stock',
     filters: { category: true, department: true },
     columns: [
@@ -61,7 +61,7 @@ export const reportDefinitions: Record<ReportId, ReportDefinition> = {
   'stock-movements': {
     id: 'stock-movements',
     title: 'Stock movements',
-    description: 'Illustrative goods-received, issue, return, and transfer history; demo confirmations do not update balances.',
+    description: 'Permanent stock-ledger movements, including receipts, issues, returns, transfers, adjustments, and disposals.',
     permission: 'reports:stock-movements',
     filters: { category: true, store: true },
     columns: [
@@ -146,7 +146,7 @@ export const reportDefinitions: Record<ReportId, ReportDefinition> = {
   'low-stock': {
     id: 'low-stock',
     title: 'Low-stock items',
-    description: 'Items at or below minimum; reorder suggestions are intentionally not calculated.',
+    description: 'Backend stock balances at or below their configured minimum level.',
     permission: 'reports:low-stock',
     filters: { category: true, store: true },
     columns: [
@@ -198,7 +198,7 @@ export const reportDefinitions: Record<ReportId, ReportDefinition> = {
   'disposal-records': {
     id: 'disposal-records',
     title: 'Disposal records',
-    description: 'Authorized and completed disposal records; sample records do not change opening balances.',
+    description: 'Authorized disposal requests and their final posting details.',
     permission: 'reports:disposal-records',
     filters: { category: true, store: true },
     columns: [
@@ -217,7 +217,7 @@ export const reportDefinitions: Record<ReportId, ReportDefinition> = {
   'user-activity': {
     id: 'user-activity',
     title: 'User activity',
-    description: 'Administrative and system activity examples; live authentication and audit APIs are not connected.',
+    description: 'Audited user actions and request metadata from the backend audit log.',
     permission: 'reports:user-activity',
     filters: {},
     columns: [

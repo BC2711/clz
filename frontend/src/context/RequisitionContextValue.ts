@@ -4,9 +4,10 @@ import type {
   RequisitionLine,
   RequisitionStatus,
 } from '../data/mockRequisitions'
+import type { StockIssueRecord } from '../services/api/requisitions'
 
 export interface NewRequisitionData {
-  department: string
+  departmentId: string
   requestedBy: string
   reason: string
   remarks: string
@@ -18,21 +19,32 @@ export type RequisitionResult =
   | { ok: false; error: string }
 
 export type RequisitionActionResult =
-  | { ok: true }
-  | { ok: false; error: string }
+  | { ok: true; issue?: StockIssueRecord }
+  | { ok: false; error: string; pendingIssueId?: string }
+
+export interface IssueLineInput {
+  lineId: string
+  quantity: number
+  storeId: string
+  binLocationId: string | null
+}
 
 export interface RequisitionContextValue {
   requisitions: Requisition[]
-  saveDraft: (data: NewRequisitionData) => RequisitionResult
-  submitRequisition: (data: NewRequisitionData) => RequisitionResult
-  approveRequisition: (id: string) => RequisitionActionResult
-  rejectRequisition: (id: string, reason: string) => RequisitionActionResult
+  pendingApprovalRequisitions: Requisition[]
+  isLoading: boolean
+  error: Error | null
+  saveDraft: (data: NewRequisitionData) => Promise<RequisitionResult>
+  submitRequisition: (data: NewRequisitionData) => Promise<RequisitionResult>
+  submitDraft: (id: string) => Promise<RequisitionActionResult>
+  approveRequisition: (id: string, comments?: string) => Promise<RequisitionActionResult>
+  rejectRequisition: (id: string, reason: string) => Promise<RequisitionActionResult>
   confirmIssue: (
     id: string,
-    issues: { lineId: string; quantity: number }[],
+    issues: IssueLineInput[],
     remarks: string,
-  ) => RequisitionActionResult
-  completeRequisition: (id: string) => RequisitionActionResult
+    pendingIssueId?: string,
+  ) => Promise<RequisitionActionResult>
 }
 
 export const RequisitionContext =

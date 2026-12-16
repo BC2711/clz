@@ -1,10 +1,10 @@
-import { useState } from 'react'
 import { ArrowRight, ClipboardList, FileClock, Plus } from 'lucide-react'
 import { Link, useLocation } from 'react-router-dom'
 import { StockAdjustmentStatusBadge } from '../../components/stocktake/StockAdjustmentStatusBadge'
 import { PageState } from '../../components/ui/PageState'
 import { useStockAdjustments } from '../../context/useStockAdjustments'
 import { useInventory } from '../../context/useInventory'
+import { usePermissions } from '../../context/usePermissions'
 
 function formatDate(value: string): string {
   return new Intl.DateTimeFormat('en', {
@@ -16,30 +16,31 @@ function formatDate(value: string): string {
 
 export function StockAdjustmentsPage() {
   const location = useLocation()
-  const { adjustments, submitDraftAdjustment } = useStockAdjustments()
-  const { items } = useInventory()
-  const [message, setMessage] = useState('')
-  const [error, setError] = useState('')
+  const { adjustments, isLoading, error: adjustmentsError } = useStockAdjustments()
+  const { items, error: inventoryError } = useInventory()
+  const { hasPermission } = usePermissions()
+  const canManage = hasPermission('stock_adjustments:manage')
+  const state = location.state
+  const message =
+    state && typeof state === 'object' && 'message' in state &&
+    typeof state.message === 'string'
+      ? state.message
+      : ''
   const pending = adjustments.filter((record) => record.status === 'Pending Approval').length
   const approved = adjustments.filter((record) => record.status === 'Approved').length
   const posted = adjustments.filter((record) => record.status === 'Posted').length
-  const routeMessage =
-    location.state &&
-    typeof location.state === 'object' &&
-    'message' in location.state &&
-    typeof location.state.message === 'string'
-      ? location.state.message
-      : ''
 
-  const submitDraft = (id: string) => {
-    setError('')
-    setMessage('')
-    const result = submitDraftAdjustment(id)
-    if (!result.ok) {
-      setError(result.error)
-      return
-    }
-    setMessage('Draft submitted for authorised approval. No stock balance has changed.')
+  if (isLoading) {
+    return <PageState kind="loading" title="Loading stock adjustment records" />
+  }
+  if (adjustmentsError) {
+    return (
+      <PageState
+        kind="error"
+        title="Stock adjustment records could not be loaded"
+        description={adjustmentsError.message}
+      />
+    )
   }
 
   return (
@@ -50,16 +51,23 @@ export function StockAdjustmentsPage() {
           <h1>Stock adjustments</h1>
           <p>Prepare, review, approve, and explicitly post proposed stock balance changes.</p>
         </div>
-        <span className="workflow-demo-label">DEMO · CURRENT TAB ONLY</span>
+        {canManage && (
+          <Link className="inventory-button inventory-button--primary" to="/stock-adjustments/new">
+            <Plus size={15} /> Prepare adjustment
+          </Link>
+        )}
       </div>
       <PageState
         kind="success"
         title="Approval is required before posting"
-        description="Stocktakes never alter stock. A proposed adjustment changes a demo balance only after approval by the named approver and a separate explicit post action."
+        description="A posted adjustment is recorded in the stock ledger. Approval alone never changes inventory."
       />
-      {error && <div className="workflow-error" role="alert">{error}</div>}
       {message && <div className="workflow-success" role="status">{message}</div>}
-      {routeMessage && <div className="workflow-success" role="status">{routeMessage}</div>}
+      {inventoryError && (
+        <div className="workflow-error" role="alert">
+          {inventoryError.message}
+        </div>
+      )}
       <div className="workflow-metric-grid">
         <div className="workflow-metric-card">
           <span className="workflow-metric-card__label">Pending approval</span>
@@ -74,12 +82,12 @@ export function StockAdjustmentsPage() {
         <div className="workflow-metric-card">
           <span className="workflow-metric-card__label">Posted records</span>
           <strong>{posted}</strong>
-          <small>Includes illustrative history</small>
+          <small>Recorded in the stock ledger</small>
         </div>
       </div>
       <div className="stocktake-quick-links stock-adjustment-links">
-        <Link to="/stock-adjustments/new"><Plus size={15} /> Prepare adjustment</Link>
-        <Link to="/stock-adjustments/review"><ClipboardList size={15} /> Review queue</Link>
+        {canManage && <Link to="/stock-adjustments/new"><Plus size={15} /> Prepare adjustment</Link>}
+        {canManage && <Link to="/stock-adjustments/review"><ClipboardList size={15} /> Review queue</Link>}
         <Link to="/stock-adjustments/approvals"><ArrowRight size={15} /> Approvals and posting</Link>
         <Link to="/stock-adjustments/history"><FileClock size={15} /> Adjustment history</Link>
       </div>
@@ -88,11 +96,8 @@ export function StockAdjustmentsPage() {
           <div>
             <span className="transaction-kicker">ADJUSTMENT REGISTER</span>
             <h2>Requests and recorded history</h2>
-            <p>{adjustments.length} records · examples are illustrative, new changes reset after reload</p>
+            <p>{adjustments.length} records from the CLZ API</p>
           </div>
-          <Link className="inventory-button inventory-button--primary" to="/stock-adjustments/new">
-            <Plus size={15} /> Prepare adjustment
-          </Link>
         </div>
         {adjustments.length ? (
           <div className="transaction-table-scroll">
@@ -110,32 +115,25 @@ export function StockAdjustmentsPage() {
               </thead>
               <tbody>
                 {adjustments.map((adjustment) => {
-                  const item = items.find((record) => record.id === adjustment.itemId)
-                  const actionPath = adjustment.status === 'Pending Approval'
-                    ? '/stock-adjustments/review'
-                    : adjustment.status === 'Approved'
-                      ? '/stock-adjustments/approvals'
-                      : adjustment.status === 'Posted' || adjustment.status === 'Rejected'
-                        ? '/stock-adjustments/history'
-                        : undefined
+                  const item = items.find((record) => record.id === adjustment.item_id)
+                  const actionPath =
+                    adjustment.status === 'Pending Approval'
+                      ? '/stock-adjustments/review'
+                      : adjustment.status === 'Approved'
+                        ? '/stock-adjustments/approvals'
+                        : '/stock-adjustments/history'
                   return (
                     <tr key={adjustment.id}>
                       <td><strong>{adjustment.reference}</strong></td>
-                      <td>{item?.partNumber ?? 'Item unavailable'}<br /><small>{item?.description ?? '—'}</small></td>
-                      <td>{adjustment.previousBalance} → <strong>{adjustment.proposedBalance}</strong></td>
-                      <td>{adjustment.preparedBy}</td>
-                      <td>{formatDate(adjustment.preparedAt)}</td>
+                      <td>{item?.partNumber ?? adjustment.item_id}<br /><small>{item?.description ?? '—'}</small></td>
+                      <td>{adjustment.previous_balance ?? '—'} → <strong>{adjustment.proposed_balance ?? '—'}</strong></td>
+                      <td>{adjustment.prepared_by_display_name}</td>
+                      <td>{formatDate(adjustment.created_at)}</td>
                       <td><StockAdjustmentStatusBadge status={adjustment.status} /></td>
                       <td>
-                        {adjustment.status === 'Draft' ? (
-                          <button className="workflow-table-action" type="button" onClick={() => submitDraft(adjustment.id)}>
-                            Submit <ArrowRight size={14} />
-                          </button>
-                        ) : actionPath ? (
-                          <Link className="workflow-table-action" to={actionPath}>
-                            Open <ArrowRight size={14} />
-                          </Link>
-                        ) : '—'}
+                        <Link className="workflow-table-action" to={actionPath}>
+                          Open <ArrowRight size={14} />
+                        </Link>
                       </td>
                     </tr>
                   )

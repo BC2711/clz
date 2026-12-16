@@ -7,7 +7,7 @@ import {
   modules,
   type ModuleGroup,
 } from '../../data/navigation'
-import { useDemoRole } from '../../context/useDemoRole'
+import { usePermissions } from '../../context/usePermissions'
 
 type SidebarProps = {
   collapsed: boolean
@@ -16,7 +16,7 @@ type SidebarProps = {
 }
 
 export function Sidebar({ collapsed, onCollapse, onNavigate }: SidebarProps) {
-  const { canAccessPath } = useDemoRole()
+  const { canAccessPath } = usePermissions()
   const [expandedGroups, setExpandedGroups] = useState<ModuleGroup[]>(moduleGroups)
 
   const toggleGroup = (group: ModuleGroup) => {

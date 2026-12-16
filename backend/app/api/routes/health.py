@@ -29,9 +29,7 @@ def liveness() -> LivenessResponse:
 @router.get(
     "/ready",
     response_model=ReadinessResponse,
-    responses={
-        503: {"model": ErrorResponse, "description": "Database is unavailable."}
-    },
+    responses={503: {"model": ErrorResponse, "description": "Database is unavailable."}},
     name="readiness",
 )
 def readiness() -> ReadinessResponse:

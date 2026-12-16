@@ -10,7 +10,6 @@ export type PermissionUpdateResult =
 
 export interface DemoRoleContextValue {
   role: DemoRole
-  setRole: (role: DemoRole) => void
   can: (permission: DemoPermission) => boolean
   canAccessPath: (pathname: string) => boolean
   permissionMatrix: Record<DemoRole, DemoPermission[]>

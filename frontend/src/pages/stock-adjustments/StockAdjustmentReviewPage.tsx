@@ -5,17 +5,28 @@ import { PageState } from '../../components/ui/PageState'
 import { useInventory } from '../../context/useInventory'
 import { useStockAdjustments } from '../../context/useStockAdjustments'
 
-function formatDate(value: string): string {
-  return new Intl.DateTimeFormat('en', {
-    dateStyle: 'medium',
-    timeStyle: 'short',
-  }).format(new Date(value))
-}
-
 export function StockAdjustmentReviewPage() {
-  const { adjustments } = useStockAdjustments()
-  const { items } = useInventory()
+  const {
+    adjustments,
+    isLoading,
+    error: adjustmentsError,
+  } = useStockAdjustments()
+  const { items, error: inventoryError } = useInventory()
   const pending = adjustments.filter((record) => record.status === 'Pending Approval')
+
+  if (isLoading) {
+    return <PageState kind="loading" title="Loading adjustment review queue" />
+  }
+  if (adjustmentsError || inventoryError) {
+    const error = adjustmentsError ?? inventoryError
+    return (
+      <PageState
+        kind="error"
+        title="Adjustment review data could not be loaded"
+        description={error?.message}
+      />
+    )
+  }
 
   return (
     <div className="page workflow-page stock-control-page">
@@ -23,14 +34,13 @@ export function StockAdjustmentReviewPage() {
         <div>
           <div className="eyebrow">STOCK ADJUSTMENT · REVIEW</div>
           <h1>Adjustment review queue</h1>
-          <p>Inspect the supporting information and proposed balance changes before authorisation.</p>
+          <p>Inspect backend-recorded reasons and proposed balances before authorisation.</p>
         </div>
-        <span className="workflow-demo-label">REVIEW ONLY</span>
       </div>
       <PageState
         kind="success"
         title="Review is separate from approval"
-        description="This queue displays requests for review. Review does not change stock; only the named approver can approve, followed by a separate posting confirmation."
+        description="Review does not change stock. Only an authorised account can approve, followed by a separate posting action."
       />
       <div className="stocktake-quick-links stock-adjustment-links">
         <Link to="/stock-adjustments"><ClipboardList size={15} /> All adjustments</Link>
@@ -38,35 +48,38 @@ export function StockAdjustmentReviewPage() {
       </div>
       {pending.length === 0 ? (
         <section className="transaction-panel">
-          <PageState kind="empty" title="No requests awaiting review" description="Submitted adjustment requests will appear here." />
+          <PageState kind="empty" title="No requests awaiting approval" description="Submitted adjustment requests will appear here." />
         </section>
       ) : (
         <div className="stock-adjustment-review-list">
           {pending.map((adjustment) => {
-            const item = items.find((record) => record.id === adjustment.itemId)
+            const item = items.find((record) => record.id === adjustment.item_id)
+            const storeName =
+              item?.locations?.find((location) => location.storeId === adjustment.store_id)?.storeName ??
+              adjustment.store_id
             return (
               <article className="transaction-panel stock-adjustment-review-card" key={adjustment.id}>
                 <div className="stock-adjustment-review-heading">
                   <div>
                     <span className="transaction-kicker">{adjustment.reference}</span>
-                    <h2>{item?.partNumber ?? 'Item unavailable'} · {item?.description ?? '—'}</h2>
+                    <h2>{item?.partNumber ?? adjustment.item_id} · {item?.description ?? 'Item unavailable'}</h2>
                   </div>
                   <StockAdjustmentStatusBadge status={adjustment.status} />
                 </div>
                 <div className="stock-adjustment-review-values">
-                  <div><span>Previous balance</span><strong>{adjustment.previousBalance}</strong></div>
-                  <div><span>Proposed new balance</span><strong>{adjustment.proposedBalance}</strong></div>
-                  <div><span>Change</span><strong>{adjustment.proposedBalance - adjustment.previousBalance > 0 ? '+' : ''}{adjustment.proposedBalance - adjustment.previousBalance}</strong></div>
+                  <div><span>Previous balance</span><strong>{adjustment.previous_balance ?? '—'}</strong></div>
+                  <div><span>Proposed new balance</span><strong>{adjustment.proposed_balance ?? '—'}</strong></div>
+                  <div><span>Change</span><strong>{Number(adjustment.quantity_delta) > 0 ? '+' : ''}{adjustment.quantity_delta}</strong></div>
                 </div>
                 <dl className="stock-adjustment-review-details">
+                  <div><dt>Store</dt><dd>{storeName}</dd></div>
+                  <div><dt>Bin</dt><dd>{item?.locations?.find((location) => location.binLocationId === adjustment.bin_location_id)?.binLocationCode ?? 'No bin'}</dd></div>
                   <div><dt>Reason</dt><dd>{adjustment.reason}</dd></div>
-                  <div><dt>Supporting remarks</dt><dd>{adjustment.supportingRemarks || 'None provided'}</dd></div>
-                  <div><dt>Prepared by</dt><dd>{adjustment.preparedBy} · {formatDate(adjustment.preparedAt)}</dd></div>
-                  <div><dt>Authorised approver</dt><dd>{adjustment.authorisedApprover}</dd></div>
-                  <div>
-                    <dt>Supporting documents</dt>
-                    <dd>{adjustment.supportingDocuments.length ? adjustment.supportingDocuments.join(', ') : 'None attached'}</dd>
-                  </div>
+                  <div><dt>Supporting remarks</dt><dd>{adjustment.notes || 'None provided'}</dd></div>
+                  <div><dt>Prepared by</dt><dd>{adjustment.prepared_by_display_name} · {new Intl.DateTimeFormat('en', { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(adjustment.created_at))}</dd></div>
+                  {adjustment.supporting_document && (
+                    <div><dt>Supporting document reference</dt><dd>{adjustment.supporting_document}</dd></div>
+                  )}
                 </dl>
                 <div className="stock-adjustment-review-footer">
                   <span>Reviewing this request does not reserve or modify inventory.</span>

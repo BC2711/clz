@@ -4,7 +4,6 @@ import { ConfirmationDialog } from '../../components/inventory/ConfirmationDialo
 import { RequisitionStatusBadge } from '../../components/requisitions/RequisitionStatusBadge'
 import { RequisitionTimeline } from '../../components/requisitions/RequisitionTimeline'
 import { PageState } from '../../components/ui/PageState'
-import { useInventory } from '../../context/useInventory'
 import { useRequisitions } from '../../context/useRequisitions'
 import { isAwaitingApproval } from '../../context/RequisitionContextValue'
 import type { Requisition } from '../../data/mockRequisitions'
@@ -29,7 +28,6 @@ function ApprovalDetails({
   onApprove: () => void
   onReject: () => void
 }) {
-  const { items: inventory } = useInventory()
   const waiting = isAwaitingApproval(requisition.status)
 
   return (
@@ -57,35 +55,24 @@ function ApprovalDetails({
         </div>
       )}
       <div className="approval-lines">
-        <h3>Requested quantities and available stock</h3>
+        <h3>Requested quantities</h3>
         <div className="requisition-table-scroll">
           <table className="requisition-table">
             <thead>
               <tr>
                 <th scope="col">ITEM</th>
-                <th scope="col">STORE</th>
                 <th scope="col">REQUESTED</th>
-                <th scope="col">AVAILABLE</th>
-                <th scope="col">MINIMUM LEVEL</th>
               </tr>
             </thead>
             <tbody>
               {requisition.lines.map((line) => {
-                const item = inventory.find((record) => record.id === line.itemId)
                 return (
                   <tr key={line.id}>
                     <td>
                       <strong>{line.partNumber}</strong>
                       <small>{line.description}</small>
                     </td>
-                    <td>{item?.store ?? 'Store not available'}</td>
                     <td>{line.requestedQuantity} {line.unit}</td>
-                    <td>
-                      {item
-                        ? `${item.currentQuantity.toLocaleString()} ${item.unit}`
-                        : 'Item unavailable'}
-                    </td>
-                    <td>{item ? `${item.minimumLevel} ${item.unit}` : '—'}</td>
                   </tr>
                 )
               })}
@@ -127,7 +114,14 @@ function ApprovalDetails({
 }
 
 export function ProcurementApprovalsPage() {
-  const { requisitions, approveRequisition, rejectRequisition } = useRequisitions()
+  const {
+    requisitions,
+    pendingApprovalRequisitions,
+    isLoading,
+    error: requisitionsError,
+    approveRequisition,
+    rejectRequisition,
+  } = useRequisitions()
   const [filter, setFilter] = useState<ApprovalFilter>('Pending approval')
   const [search, setSearch] = useState('')
   const [selectedRequestId, setSelectedRequestId] = useState<string | null>(null)
@@ -138,7 +132,9 @@ export function ProcurementApprovalsPage() {
 
   const filteredRequests = useMemo(() => {
     const query = search.trim().toLocaleLowerCase()
-    return requisitions.filter((request) => {
+    const requestRecords =
+      filter === 'Pending approval' ? pendingApprovalRequisitions : requisitions
+    return requestRecords.filter((request) => {
       const matchesFilter =
         filter === 'All' ||
         (filter === 'Pending approval' && isAwaitingApproval(request.status)) ||
@@ -150,14 +146,13 @@ export function ProcurementApprovalsPage() {
         request.requestedBy.toLocaleLowerCase().includes(query)
       return matchesFilter && matchesSearch
     })
-  }, [filter, requisitions, search])
+  }, [filter, pendingApprovalRequisitions, requisitions, search])
 
   const selectedRequest =
+    pendingApprovalRequisitions.find((request) => request.id === selectedRequestId) ??
     requisitions.find((request) => request.id === selectedRequestId) ??
     filteredRequests[0]
-  const pendingCount = requisitions.filter((request) =>
-    isAwaitingApproval(request.status),
-  ).length
+  const pendingCount = pendingApprovalRequisitions.length
   const approvedCount = requisitions.filter(
     (request) => request.status === 'Approved',
   ).length
@@ -171,9 +166,9 @@ export function ProcurementApprovalsPage() {
     setRejectionReason('')
   }, [])
 
-  const confirmApprove = useCallback(() => {
+  const confirmApprove = useCallback(async () => {
     if (!selectedRequest) return
-    const result = approveRequisition(selectedRequest.id)
+    const result = await approveRequisition(selectedRequest.id)
     if (!result.ok) {
       setError(result.error)
       setNotice('')
@@ -185,9 +180,9 @@ export function ProcurementApprovalsPage() {
     setDialog(null)
   }, [approveRequisition, selectedRequest])
 
-  const confirmReject = useCallback(() => {
+  const confirmReject = useCallback(async () => {
     if (!selectedRequest) return
-    const result = rejectRequisition(selectedRequest.id, rejectionReason)
+    const result = await rejectRequisition(selectedRequest.id, rejectionReason)
     if (!result.ok) {
       setError(result.error)
       setNotice('')
@@ -214,13 +209,20 @@ export function ProcurementApprovalsPage() {
           <h1>Requisition approvals</h1>
           <p>Review department requests, stock availability, and approval decisions.</p>
         </div>
-        <span className="workflow-demo-label">DEMO WORKFLOW</span>
       </div>
       <PageState
         kind="success"
         title="Approval is a non-stock transaction"
         description="Approving a request does not reserve or deduct inventory. Stock changes only after Stores confirms the physical issue."
       />
+      {isLoading && <PageState kind="loading" title="Loading procurement queue" />}
+      {requisitionsError && (
+        <PageState
+          kind="error"
+          title="Procurement queue could not be loaded"
+          description={requisitionsError.message}
+        />
+      )}
       {notice && <div className="workflow-notice" role="status">{notice}</div>}
       {error && <div className="workflow-error" role="alert">{error}</div>}
 

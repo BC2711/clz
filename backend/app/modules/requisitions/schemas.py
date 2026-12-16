@@ -26,16 +26,32 @@ class RequisitionItemsCreate(BaseModel):
     items: list[RequisitionItemInput] = Field(min_length=1, max_length=500)
 
 
+class ApprovalResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    approver_id: UUID
+    approver_username: str
+    approver_display_name: str
+    decision: str
+    decided_at: datetime
+    comments: str | None
+
+
 class RequisitionResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: UUID
     reference: str
     requested_by_id: UUID
+    requested_by_display_name: str
     department_id: UUID
+    department_name: str
     status: str
     requested_at: datetime
     notes: str | None
+    rejection_reason: str | None
+    latest_approval: ApprovalResponse | None = None
     items: list[RequisitionItemResponse]
 
 
@@ -45,7 +61,11 @@ class RequisitionItemResponse(BaseModel):
     id: UUID
     line_number: int
     item_id: UUID
+    item_part_number: str
+    item_name: str
+    unit_name: str
     quantity_requested: Decimal
+    quantity_issued: Decimal
     notes: str | None
 
 
@@ -69,18 +89,6 @@ class RejectionDecision(BaseModel):
         if not value.strip():
             raise ValueError("A rejection reason must not be blank.")
         return value.strip()
-
-
-class ApprovalResponse(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
-
-    id: UUID
-    approver_id: UUID
-    approver_username: str
-    approver_display_name: str
-    decision: str
-    decided_at: datetime
-    comments: str | None
 
 
 class RequisitionHistoryEntry(BaseModel):
@@ -132,10 +140,12 @@ class GoodsReceivedNoteResponse(BaseModel):
     id: UUID
     reference: str
     supplier_id: UUID
+    supplier_name: str
     purchase_order_id: UUID | None
     purchase_order_number: str | None
     receiving_store_id: UUID
     received_by_id: UUID
+    received_by_display_name: str
     received_at: datetime
     delivery_reference: str | None
     status: str
@@ -182,6 +192,7 @@ class StockIssueResponse(BaseModel):
     requisition_id: UUID
     department_id: UUID
     issued_by_id: UUID
+    issued_by_display_name: str
     status: str
     issued_at: datetime
     posted_at: datetime | None

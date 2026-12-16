@@ -7,6 +7,7 @@ export type RequisitionStatus =
   | 'Partially Issued'
   | 'Issued'
   | 'Completed'
+  | 'Cancelled'
 
 export interface RequisitionLine {
   id: string
@@ -30,7 +31,9 @@ export interface Requisition {
   id: string
   reference: string
   department: string
+  departmentId?: string
   requestedBy: string
+  requestedById?: string
   reason: string
   remarks: string
   createdAt: string

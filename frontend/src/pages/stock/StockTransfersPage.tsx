@@ -1,16 +1,23 @@
 import { useMemo, useState } from 'react'
 import type { FormEvent } from 'react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowLeftRight, Eye, Plus, X } from 'lucide-react'
 import { ConfirmationDialog } from '../../components/inventory/ConfirmationDialog'
 import { TransactionStatusBadge } from '../../components/transactions/TransactionStatusBadge'
 import { PageState } from '../../components/ui/PageState'
 import { useInventory } from '../../context/useInventory'
-import { useStockTransactions } from '../../context/useStockTransactions'
-import type { StockTransfer } from '../../data/mockStockTransactions'
+import {
+  getInventoryBinLocations,
+  getInventoryStores,
+} from '../../services/api/inventory'
+import {
+  confirmStockTransfer,
+  createStockTransfer,
+  getAllStockTransfers,
+} from '../../services/api/stockOperations'
 
-function today(): string {
-  const date = new Date()
-  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
+function locationKey(storeId: string, binId: string | null): string {
+  return `${storeId}|${binId ?? ''}`
 }
 
 function formatDate(value: string): string {
@@ -18,122 +25,151 @@ function formatDate(value: string): string {
     day: '2-digit',
     month: 'short',
     year: 'numeric',
-  }).format(new Date(`${value}T00:00:00`))
-}
-
-function TransferDetails({ transfer }: { transfer: StockTransfer }) {
-  return (
-    <section className="transaction-panel transaction-details">
-      <div className="transaction-panel-heading">
-        <div>
-          <span className="transaction-kicker">STOCK TRANSFER</span>
-          <h2>{transfer.reference}</h2>
-        </div>
-        <TransactionStatusBadge status={transfer.status} source={transfer.source} />
-      </div>
-      <dl className="transaction-meta-grid">
-        <div><dt>Source location</dt><dd>{transfer.sourceLocation}</dd></div>
-        <div><dt>Destination location</dt><dd>{transfer.destinationLocation}</dd></div>
-        <div><dt>Item</dt><dd>{transfer.partNumber} · {transfer.description}</dd></div>
-        <div><dt>Quantity</dt><dd>{transfer.quantity} {transfer.unit}</dd></div>
-        <div><dt>Responsible person</dt><dd>{transfer.responsiblePerson}</dd></div>
-        <div><dt>Transfer date</dt><dd>{formatDate(transfer.transferDate)}</dd></div>
-      </dl>
-      {transfer.remarks && (
-        <p className="transaction-remarks"><strong>Remarks:</strong> {transfer.remarks}</p>
-      )}
-      <div className="transaction-demo-note">
-        Demo confirmations are session-only. This record does not update location balances or create a live stock movement.
-      </div>
-    </section>
-  )
+  }).format(new Date(value))
 }
 
 export function StockTransfersPage() {
+  const queryClient = useQueryClient()
   const { items } = useInventory()
-  const {
-    stockTransfers,
-    createStockTransfer,
-    confirmStockTransfer,
-  } = useStockTransactions()
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [formOpen, setFormOpen] = useState(false)
-  const [sourceLocation, setSourceLocation] = useState('')
-  const [destinationLocation, setDestinationLocation] = useState('')
-  const [itemId, setItemId] = useState(items[0]?.id ?? '')
+  const [itemId, setItemId] = useState('')
+  const [sourceKey, setSourceKey] = useState('')
+  const [destinationStoreId, setDestinationStoreId] = useState('')
+  const [destinationBinId, setDestinationBinId] = useState('')
   const [quantity, setQuantity] = useState('1')
-  const [responsiblePerson, setResponsiblePerson] = useState('')
-  const [transferDate, setTransferDate] = useState(today)
   const [remarks, setRemarks] = useState('')
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const [confirmId, setConfirmId] = useState<string | null>(null)
 
-  const selectedTransfer = useMemo(
-    () =>
-      stockTransfers.find((record) => record.id === selectedId) ??
-      stockTransfers[0],
-    [selectedId, stockTransfers],
+  const transfersQuery = useQuery({
+    queryKey: ['stock-transfers'],
+    queryFn: ({ signal }) => getAllStockTransfers(signal),
+  })
+  const storesQuery = useQuery({
+    queryKey: ['inventory', 'stores'],
+    queryFn: ({ signal }) => getInventoryStores(false, signal),
+  })
+  const binsQuery = useQuery({
+    queryKey: ['inventory', 'store-bin-locations', storesQuery.data?.map((store) => store.id)],
+    queryFn: async ({ signal }) => {
+      const storeBins = await Promise.all(
+        (storesQuery.data ?? []).map(async (store) => ({
+          storeId: store.id,
+          bins: await getInventoryBinLocations(store.id, false, signal),
+        })),
+      )
+      return storeBins.flatMap((entry) => entry.bins.map((bin) => ({ ...bin, storeId: entry.storeId })))
+    },
+    enabled: Boolean(storesQuery.data?.length),
+  })
+  const createMutation = useMutation({
+    mutationFn: createStockTransfer,
+    onSuccess: async (created) => {
+      await queryClient.invalidateQueries({ queryKey: ['stock-transfers'] })
+      setSelectedId(created.id)
+      setFormOpen(false)
+      setError('')
+      setNotice(`${created.reference} saved as a draft transfer.`)
+    },
+    onError: (cause: Error) => setError(cause.message),
+  })
+  const confirmMutation = useMutation({
+    mutationFn: confirmStockTransfer,
+    onSuccess: async (confirmed) => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['stock-transfers'] }),
+        queryClient.invalidateQueries({ queryKey: ['inventory', 'all'] }),
+      ])
+      setSelectedId(confirmed.id)
+      setNotice(`${confirmed.reference} confirmed and posted to stock.`)
+      setError('')
+      setConfirmId(null)
+    },
+    onError: (cause: Error) => {
+      setError(cause.message)
+      setNotice('')
+      setConfirmId(null)
+    },
+  })
+
+  const transfers = transfersQuery.data ?? []
+  const stores = storesQuery.data ?? []
+  const bins = binsQuery.data ?? []
+  const selectedItem = items.find((item) => item.id === itemId)
+  const sourceLocations = selectedItem?.locations?.filter((location) => location.quantity > 0) ?? []
+  const selectedSource = sourceLocations.find(
+    (location) => locationKey(location.storeId, location.binLocationId) === sourceKey,
   )
-  const pendingCount = stockTransfers.filter(
-    (record) => record.status === 'Pending confirmation',
-  ).length
-  const confirmedCount = stockTransfers.filter(
-    (record) => record.status === 'Confirmed' && record.source === 'sample',
-  ).length
-  const pendingConfirmation = stockTransfers.find((record) => record.id === confirmId)
-  const locations = Array.from(new Set([
-    ...items.map((item) => item.store),
-    ...items.map((item) => item.binLocation),
-  ]))
+  const destinationBins = bins.filter((bin) => bin.storeId === destinationStoreId)
+  const selectedTransfer =
+    transfers.find((record) => record.id === selectedId) ?? transfers[0]
+  const pendingConfirmation = transfers.find((record) => record.id === confirmId)
+  const pendingCount = transfers.filter((record) => record.status === 'Draft').length
+  const confirmedCount = transfers.filter((record) => record.status === 'Confirmed').length
+  const itemById = useMemo(() => new Map(items.map((item) => [item.id, item])), [items])
+  const storeById = useMemo(
+    () => new Map((storesQuery.data ?? []).map((store) => [store.id, store])),
+    [storesQuery.data],
+  )
+  const binById = useMemo(
+    () => new Map((binsQuery.data ?? []).map((bin) => [bin.id, bin])),
+    [binsQuery.data],
+  )
+  const isLoading = transfersQuery.isLoading || storesQuery.isLoading || binsQuery.isLoading
+  const loadError = transfersQuery.error ?? storesQuery.error ?? binsQuery.error
+
+  function displayLocation(storeId: string, binId: string | null): string {
+    const store = storeById.get(storeId)
+    const bin = binId ? binById.get(binId) : undefined
+    return [store?.name ?? storeId, bin?.code].filter(Boolean).join(' · ')
+  }
 
   const saveTransfer = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
-    const item = items.find((record) => record.id === itemId)
+    setError('')
     const parsedQuantity = Number(quantity)
-    if (!sourceLocation.trim()) return setError('Enter the source location.')
-    if (!destinationLocation.trim()) return setError('Enter the destination location.')
-    if (sourceLocation.trim().toLocaleLowerCase() === destinationLocation.trim().toLocaleLowerCase()) {
+    if (!selectedItem) return setError('Select a valid inventory item.')
+    if (!selectedSource) return setError('Select a source location with available stock.')
+    if (!destinationStoreId) return setError('Select a destination store.')
+    if (
+      selectedSource.storeId === destinationStoreId &&
+      selectedSource.binLocationId === (destinationBinId || null)
+    ) {
       return setError('Source and destination locations must be different.')
     }
-    if (!item) return setError('Select a valid inventory item.')
-    if (!Number.isSafeInteger(parsedQuantity) || parsedQuantity <= 0) {
-      return setError('Enter a positive whole-number quantity to transfer.')
+    if (!Number.isFinite(parsedQuantity) || parsedQuantity <= 0) {
+      return setError('Enter a positive quantity to transfer.')
     }
-    if (!responsiblePerson.trim()) return setError('Enter the responsible person.')
-    if (!transferDate) return setError('Select the transfer date.')
+    if (parsedQuantity > selectedSource.quantity) {
+      return setError(`Only ${selectedSource.quantity} is available at the selected source location.`)
+    }
 
-    const transfer = createStockTransfer({
-      sourceLocation: sourceLocation.trim(),
-      destinationLocation: destinationLocation.trim(),
-      itemId: item.id,
-      partNumber: item.partNumber,
-      description: item.description,
-      unit: item.unit,
-      quantity: parsedQuantity,
-      responsiblePerson: responsiblePerson.trim(),
-      transferDate,
-      remarks: remarks.trim(),
+    createMutation.mutate({
+      remarks: remarks.trim() || null,
+      items: [
+        {
+          item_id: selectedItem.id,
+          from_store_id: selectedSource.storeId,
+          from_bin_location_id: selectedSource.binLocationId,
+          to_store_id: destinationStoreId,
+          to_bin_location_id: destinationBinId || null,
+          quantity_transferred: parsedQuantity,
+        },
+      ],
     })
-    setSelectedId(transfer.id)
-    setFormOpen(false)
-    setError('')
-    setNotice(`${transfer.reference} saved pending confirmation. No stock was changed.`)
   }
 
-  const confirmTransfer = () => {
-    if (!pendingConfirmation) return
-    const result = confirmStockTransfer(pendingConfirmation.id)
-    if (!result.ok) {
-      setError(result.error)
-      setNotice('')
-      setConfirmId(null)
-      return
-    }
-    setSelectedId(pendingConfirmation.id)
-    setNotice(`${pendingConfirmation.reference} confirmed in demo mode; no live stock balance changed.`)
-    setError('')
-    setConfirmId(null)
+  if (isLoading) {
+    return <div className="page workflow-page"><PageState kind="loading" /></div>
+  }
+  if (loadError) {
+    return (
+      <div className="page workflow-page">
+        <PageState kind="error" title="Could not load stock transfers" description={loadError.message} />
+      </div>
+    )
   }
 
   return (
@@ -142,15 +178,9 @@ export function StockTransfersPage() {
         <div>
           <div className="eyebrow">INVENTORY</div>
           <h1>Stock transfers</h1>
-          <p>Prepare transfers between stores, containers, and bin locations.</p>
+          <p>Prepare transfers between stores and bin locations, then post completed movements.</p>
         </div>
-        <span className="workflow-demo-label">DEMO CONFIRMATION</span>
       </div>
-      <PageState
-        kind="success"
-        title="Transfers remain pending until confirmed"
-        description="Demo confirmations are explicit and session-only. No live location or stock balance changes are made."
-      />
       {notice && <div className="workflow-notice" role="status">{notice}</div>}
       {error && <div className="workflow-error" role="alert">{error}</div>}
 
@@ -158,12 +188,12 @@ export function StockTransfersPage() {
         <div className="workflow-metric-card">
           <span className="workflow-metric-card__label">Pending confirmation</span>
           <strong>{pendingCount}</strong>
-          <small>Not shown as completed movements</small>
+          <small>Draft transfers not yet posted</small>
         </div>
         <div className="workflow-metric-card">
-          <span className="workflow-metric-card__label">Sample history</span>
+          <span className="workflow-metric-card__label">Posted transfers</span>
           <strong>{confirmedCount}</strong>
-          <small>Illustrative records only</small>
+          <small>Completed movements in the stock ledger</small>
         </div>
       </div>
 
@@ -180,48 +210,67 @@ export function StockTransfersPage() {
           </div>
           <form className="transaction-form-grid" onSubmit={saveTransfer} noValidate>
             <label className="workflow-field">
-              <span>Source location <b>*</b></span>
-              <input list="transfer-locations" value={sourceLocation} onChange={(event) => setSourceLocation(event.target.value)} placeholder="Store, container, or bin" />
-            </label>
-            <label className="workflow-field">
-              <span>Destination location <b>*</b></span>
-              <input list="transfer-locations" value={destinationLocation} onChange={(event) => setDestinationLocation(event.target.value)} placeholder="Store, container, or bin" />
-              <datalist id="transfer-locations">
-                {locations.map((location) => <option key={location} value={location} />)}
-              </datalist>
-            </label>
-            <label className="workflow-field">
               <span>Item <b>*</b></span>
-              <select value={itemId} onChange={(event) => setItemId(event.target.value)}>
+              <select
+                value={itemId}
+                onChange={(event) => {
+                  setItemId(event.target.value)
+                  setSourceKey('')
+                }}
+              >
+                <option value="">Select inventory item</option>
                 {items.map((item) => (
                   <option key={item.id} value={item.id}>{item.partNumber} — {item.description}</option>
                 ))}
               </select>
             </label>
             <label className="workflow-field">
+              <span>Source location <b>*</b></span>
+              <select value={sourceKey} onChange={(event) => setSourceKey(event.target.value)} disabled={!selectedItem}>
+                <option value="">Select source location</option>
+                {sourceLocations.map((location) => (
+                  <option key={locationKey(location.storeId, location.binLocationId)} value={locationKey(location.storeId, location.binLocationId)}>
+                    {location.storeName}{location.binLocationCode ? ` · ${location.binLocationCode}` : ''} ({location.quantity} available)
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="workflow-field">
+              <span>Destination store <b>*</b></span>
+              <select
+                value={destinationStoreId}
+                onChange={(event) => {
+                  setDestinationStoreId(event.target.value)
+                  setDestinationBinId('')
+                }}
+              >
+                <option value="">Select destination store</option>
+                {stores.map((store) => <option key={store.id} value={store.id}>{store.name}</option>)}
+              </select>
+            </label>
+            <label className="workflow-field">
+              <span>Destination bin</span>
+              <select value={destinationBinId} onChange={(event) => setDestinationBinId(event.target.value)} disabled={!destinationStoreId}>
+                <option value="">No bin selected</option>
+                {destinationBins.map((bin) => <option key={bin.id} value={bin.id}>{bin.code}</option>)}
+              </select>
+            </label>
+            <label className="workflow-field">
               <span>Quantity <b>*</b></span>
-              <input type="number" min="1" step="1" inputMode="numeric" value={quantity} onChange={(event) => setQuantity(event.target.value)} />
-            </label>
-            <label className="workflow-field">
-              <span>Responsible person <b>*</b></span>
-              <input value={responsiblePerson} onChange={(event) => setResponsiblePerson(event.target.value)} />
-            </label>
-            <label className="workflow-field">
-              <span>Transfer date <b>*</b></span>
-              <input type="date" value={transferDate} onChange={(event) => setTransferDate(event.target.value)} />
+              <input type="number" min="0.000001" step="any" inputMode="decimal" value={quantity} onChange={(event) => setQuantity(event.target.value)} />
             </label>
             <label className="workflow-field transaction-full-width">
               <span>Remarks</span>
               <textarea rows={2} value={remarks} onChange={(event) => setRemarks(event.target.value)} />
             </label>
             <div className="transaction-form-footer transaction-full-width">
-              <p>New records are saved as <strong>Pending confirmation</strong>; saving does not complete a movement.</p>
+              <p>Transfers are saved as drafts and affect stock balances only after confirmation.</p>
               <div>
                 <button className="inventory-button inventory-button--secondary" type="button" onClick={() => { setFormOpen(false); setError('') }}>
                   Cancel
                 </button>
-                <button className="inventory-button inventory-button--primary" type="submit">
-                  <ArrowLeftRight size={14} /> Save pending transfer
+                <button className="inventory-button inventory-button--primary" type="submit" disabled={createMutation.isPending}>
+                  <ArrowLeftRight size={14} /> {createMutation.isPending ? 'Saving…' : 'Save pending transfer'}
                 </button>
               </div>
             </div>
@@ -235,7 +284,7 @@ export function StockTransfersPage() {
             <div>
               <span className="transaction-kicker">TRANSFER HISTORY</span>
               <h2>Location transfers</h2>
-              <p>{stockTransfers.length} records · sample and current-tab demo data</p>
+              <p>{transfers.length} records</p>
             </div>
             <button
               className="inventory-button inventory-button--primary"
@@ -245,27 +294,20 @@ export function StockTransfersPage() {
               <Plus size={15} /> New transfer
             </button>
           </div>
-          {stockTransfers.length ? (
+          {transfers.length ? (
             <div className="transaction-table-scroll">
               <table className="transaction-table transaction-register-table">
                 <thead>
-                  <tr>
-                    <th scope="col">REFERENCE</th>
-                    <th scope="col">SOURCE</th>
-                    <th scope="col">DESTINATION</th>
-                    <th scope="col">ITEM</th>
-                    <th scope="col">STATUS</th>
-                    <th scope="col">ACTION</th>
-                  </tr>
+                  <tr><th>REFERENCE</th><th>SOURCE</th><th>DESTINATION</th><th>ITEMS</th><th>STATUS</th><th>ACTION</th></tr>
                 </thead>
                 <tbody>
-                  {stockTransfers.map((record) => (
+                  {transfers.map((record) => (
                     <tr key={record.id}>
                       <td><strong>{record.reference}</strong></td>
-                      <td>{record.sourceLocation}</td>
-                      <td>{record.destinationLocation}</td>
-                      <td>{record.partNumber}</td>
-                      <td><TransactionStatusBadge status={record.status} source={record.source} /></td>
+                      <td>{record.items[0] ? displayLocation(record.items[0].from_store_id, record.items[0].from_bin_location_id) : '—'}</td>
+                      <td>{record.items[0] ? displayLocation(record.items[0].to_store_id, record.items[0].to_bin_location_id) : '—'}</td>
+                      <td>{record.items.length}</td>
+                      <td><TransactionStatusBadge status={record.status === 'Confirmed' ? 'Confirmed' : 'Pending confirmation'} source="api" /></td>
                       <td>
                         <button className="workflow-table-action" type="button" onClick={() => setSelectedId(record.id)}>
                           <Eye size={14} /> View
@@ -281,13 +323,42 @@ export function StockTransfersPage() {
           )}
         </section>
         {selectedTransfer ? (
-          <section className="transaction-detail-stack">
-            <TransferDetails transfer={selectedTransfer} />
-            {selectedTransfer.status === 'Pending confirmation' && (
+          <section className="transaction-panel transaction-details">
+            <div className="transaction-panel-heading">
+              <div>
+                <span className="transaction-kicker">STOCK TRANSFER</span>
+                <h2>{selectedTransfer.reference}</h2>
+              </div>
+              <TransactionStatusBadge status={selectedTransfer.status === 'Confirmed' ? 'Confirmed' : 'Pending confirmation'} source="api" />
+            </div>
+            <dl className="transaction-meta-grid">
+              <div><dt>Transfer date</dt><dd>{formatDate(selectedTransfer.transfer_date)}</dd></div>
+              <div><dt>Requested by</dt><dd>{selectedTransfer.requested_by_id}</dd></div>
+            </dl>
+            <div className="transaction-table-scroll">
+              <table className="transaction-table">
+                <thead><tr><th>ITEM</th><th>SOURCE</th><th>DESTINATION</th><th>QUANTITY</th></tr></thead>
+                <tbody>
+                  {selectedTransfer.items.map((line) => {
+                    const item = itemById.get(line.item_id)
+                    return (
+                      <tr key={line.id}>
+                        <td>{item?.partNumber ?? line.item_id} · {item?.description ?? 'Inventory item'}</td>
+                        <td>{displayLocation(line.from_store_id, line.from_bin_location_id)}</td>
+                        <td>{displayLocation(line.to_store_id, line.to_bin_location_id)}</td>
+                        <td>{String(line.quantity_transferred)} {item?.unit ?? ''}</td>
+                      </tr>
+                    )
+                  })}
+                </tbody>
+              </table>
+            </div>
+            {selectedTransfer.remarks && <p className="transaction-remarks"><strong>Remarks:</strong> {selectedTransfer.remarks}</p>}
+            {selectedTransfer.status === 'Draft' && (
               <div className="transaction-confirm-row">
-                <span>Confirm only after the physical transfer has been completed.</span>
+                <span>Confirm only after the physical transfer is completed.</span>
                 <button className="inventory-button inventory-button--primary" type="button" onClick={() => setConfirmId(selectedTransfer.id)}>
-                  Confirm transfer (demo)
+                  Confirm transfer
                 </button>
               </div>
             )}
@@ -300,10 +371,10 @@ export function StockTransfersPage() {
       </div>
       {pendingConfirmation && (
         <ConfirmationDialog
-          title="Confirm this demo transfer?"
-          description="This records a demo-only confirmation in the current tab. It does not update inventory or create a live stock movement."
-          confirmLabel="Confirm demo transfer"
-          onConfirm={confirmTransfer}
+          title="Confirm this stock transfer?"
+          description="This posts the transfer and updates both source and destination stock balances."
+          confirmLabel={confirmMutation.isPending ? 'Confirming…' : 'Confirm and post transfer'}
+          onConfirm={() => confirmMutation.mutate(pendingConfirmation.id)}
           onCancel={() => setConfirmId(null)}
         />
       )}

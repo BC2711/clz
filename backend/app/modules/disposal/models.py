@@ -70,6 +70,9 @@ class QuarantineRecord(AuditedEntity):
         Numeric(20, 6), nullable=False, default=Decimal("0"), server_default="0"
     )
     reason: Mapped[str] = mapped_column(Text, nullable=False)
+    reason_type: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="other", server_default="other"
+    )
     condition: Mapped[str | None] = mapped_column(Text)
     status: Mapped[str] = mapped_column(String(32), nullable=False)
     recorded_at: Mapped[datetime] = mapped_column(
@@ -131,9 +134,7 @@ class DisposalItem(AuditedEntity):
             ondelete="RESTRICT",
             name="disposal_item_bin_store",
         ),
-        UniqueConstraint(
-            "disposal_request_id", "line_number", name="disposal_line_number"
-        ),
+        UniqueConstraint("disposal_request_id", "line_number", name="disposal_line_number"),
         UniqueConstraint("id", "item_id", name="disposal_item_id_item"),
         CheckConstraint("line_number > 0", name="line_number_positive"),
         CheckConstraint("quantity_to_dispose > 0", name="quantity_positive"),

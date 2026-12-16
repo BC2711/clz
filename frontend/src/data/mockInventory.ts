@@ -9,15 +9,29 @@ export interface InventoryItem {
   partNumber: string
   description: string
   category: string
+  categoryId?: string | null
   currentQuantity: number
   unit: string
+  unitId?: string
   store: string
   binLocation: string
   minimumLevel: number
-  maximumLevel: number
+  maximumLevel: number | null
   expiryDate?: string
   supplier?: string
-  unitValueZmw: number
+  supplierId?: string | null
+  isActive?: boolean
+  stockStatus?: 'in_stock' | 'low_stock' | 'out_of_stock'
+  locations?: InventoryLocation[]
+  unitValueZmw?: number
+}
+
+export interface InventoryLocation {
+  storeId: string
+  storeName: string
+  binLocationId: string | null
+  binLocationCode: string | null
+  quantity: number
 }
 
 export interface InventoryHistoryRow {

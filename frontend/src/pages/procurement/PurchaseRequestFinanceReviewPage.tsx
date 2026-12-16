@@ -3,103 +3,92 @@ import { ArrowLeft, CheckCheck } from 'lucide-react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { ProcurementStatusBadge } from '../../components/procurement/ProcurementStatusBadge'
 import { PageState } from '../../components/ui/PageState'
-import { useDemoRole } from '../../context/useDemoRole'
+import { usePermissions } from '../../context/usePermissions'
 import { useProcurement } from '../../context/useProcurement'
 import { useInventory } from '../../context/useInventory'
 
 export function PurchaseRequestFinanceReviewPage() {
   const { purchaseRequestId } = useParams()
   const navigate = useNavigate()
-  const { purchaseRequests, recordFinanceReview } = useProcurement()
+  const { purchaseRequests, decideExpenditure } = useProcurement()
   const { items } = useInventory()
-  const { can } = useDemoRole()
-  const [reviewer, setReviewer] = useState('')
-  const [notes, setNotes] = useState('')
+  const { hasPermission } = usePermissions()
+  const canReview = hasPermission('expenditure_requests:review')
+  const [comments, setComments] = useState('')
   const [error, setError] = useState('')
+  const [saving, setSaving] = useState(false)
   const request = purchaseRequests.find((record) => record.id === purchaseRequestId)
 
+  if (!canReview) {
+    return <PageState kind="error" title="Finance expenditure permission required" description="Ordinary stock requisition permissions do not grant access to purchasing expenditure approvals." />
+  }
   if (!request) {
     return <div className="page workflow-page procurement-page"><PageState kind="error" title="Purchase request not found" /><Link className="inventory-button inventory-button--secondary" to="/purchase-requests">Request register</Link></div>
   }
-  if (!can('purchaseRequests:financeReview')) {
-    return <div className="page workflow-page procurement-page"><PageState kind="error" title="Finance review permission required" description="Switch to the Finance demo role to perform this review action." /></div>
-  }
-
-  const total = request.lines.reduce(
-    (sum, line) => sum + line.quantity * line.estimatedUnitCostZmw,
+  const total = request.items.reduce(
+    (sum, line) => sum + Number(line.quantity_requested) * Number(line.estimated_unit_price ?? 0),
     0,
   )
-  const review = () => {
+
+  const decide = async (decision: 'Approved' | 'Rejected') => {
     setError('')
-    const result = recordFinanceReview(request.id, reviewer, notes)
-    if (!result.ok) {
-      setError(result.error)
+    if (decision === 'Rejected' && !comments.trim()) {
+      setError('Enter a reason before rejecting this request.')
       return
     }
-    navigate(`/purchase-requests/${request.id}`, {
-      state: { message: 'Finance review recorded. Procurement is now responsible for the request decision.' },
-    })
+    setSaving(true)
+    try {
+      const updated = await decideExpenditure(request.id, decision, comments.trim() || null)
+      navigate(`/purchase-requests/${request.id}`, {
+        state: { message: `Finance ${decision.toLocaleLowerCase()} ${updated.reference}.` },
+      })
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : 'The Finance decision could not be recorded.')
+    } finally {
+      setSaving(false)
+    }
   }
 
   return (
     <div className="page workflow-page procurement-page">
       <div className="page-heading workflow-page-heading">
-        <div>
-          <div className="eyebrow">FINANCE · REVIEW</div>
-          <h1>{request.reference}</h1>
-          <p>{request.department} · Submitted by {request.requestedBy}</p>
-        </div>
+        <div><div className="eyebrow">FINANCE · EXPENDITURE DECISION</div><h1>{request.reference}</h1><p>Purchasing expenditure approval · Department {request.department_id ?? 'not specified'}</p></div>
         <ProcurementStatusBadge status={request.status} />
       </div>
-      <PageState
-        kind="success"
-        title="Finance review does not approve the request"
-        description="Record the financial review and notes. The request returns to Procurement for its separate approval decision."
-      />
+      <PageState kind="success" title="Finance decision is separate from stores requisitions" description="This decision authorises or rejects expenditure only. It does not issue stock, create a purchase order, or approve an ordinary departmental stock requisition." />
       {error && <div className="workflow-error" role="alert">{error}</div>}
-      {request.status !== 'Pending Finance Review' ? (
+      {request.status !== 'Pending Finance Approval' ? (
         <section className="transaction-panel">
-          <PageState kind="empty" title="No Finance review action is pending" description="This request has already moved past Finance review or is still a draft." />
+          <PageState kind="empty" title="No Finance decision is pending" description={`This request is currently ${request.status}.`} />
           <Link className="inventory-button inventory-button--secondary" to={`/purchase-requests/${request.id}`}>Open request details</Link>
         </section>
       ) : (
         <>
           <section className="transaction-panel">
-            <div className="transaction-panel-heading">
-              <div><span className="transaction-kicker">ESTIMATE REVIEW</span><h2>Request summary</h2></div>
-            </div>
-            <p className="procurement-business-need">{request.businessNeed}</p>
+            <div className="transaction-panel-heading"><div><span className="transaction-kicker">EXPENDITURE SUMMARY</span><h2>{request.notes || 'No business justification entered'}</h2></div></div>
             <div className="procurement-summary-stats">
-              <div><span>Department</span><strong>{request.department}</strong></div>
-              <div><span>Requester</span><strong>{request.requestedBy}</strong></div>
-              <div><span>Estimated total</span><strong>ZMW {total.toLocaleString()}</strong></div>
-              <div><span>Items</span><strong>{request.lines.length}</strong></div>
+              <div><span>Requester</span><strong>{request.requested_by_id}</strong></div>
+              <div><span>Estimated total</span><strong>{request.items.some((line) => line.estimated_unit_price === null) ? 'Incomplete estimate' : `ZMW ${total.toLocaleString()}`}</strong></div>
+              <div><span>Items</span><strong>{request.items.length}</strong></div>
             </div>
             <div className="transaction-table-scroll">
               <table className="transaction-table purchase-request-lines-table">
-                <thead><tr><th scope="col">ITEM</th><th scope="col">QUANTITY</th><th scope="col">EST. UNIT COST</th><th scope="col">EST. TOTAL</th></tr></thead>
-                <tbody>
-                  {request.lines.map((line) => {
-                    const item = items.find((record) => record.id === line.itemId)
-                    return <tr key={line.id}><td>{item?.partNumber ?? 'Item unavailable'} · {item?.description ?? '—'}</td><td>{line.quantity} {item?.unit ?? ''}</td><td>ZMW {line.estimatedUnitCostZmw.toLocaleString()}</td><td>ZMW {(line.quantity * line.estimatedUnitCostZmw).toLocaleString()}</td></tr>
-                  })}
-                </tbody>
+                <thead><tr><th>ITEM / DESCRIPTION</th><th>QUANTITY</th><th>EST. UNIT PRICE</th><th>EST. LINE TOTAL</th></tr></thead>
+                <tbody>{request.items.map((line) => {
+                  const item = items.find((record) => record.id === line.item_id)
+                  return <tr key={line.id}><td>{item?.partNumber ?? line.description} · {item?.description ?? ''}</td><td>{line.quantity_requested}</td><td>{line.estimated_unit_price === null ? '—' : `${line.currency_code} ${line.estimated_unit_price}`}</td><td>{line.estimated_unit_price === null ? '—' : `${line.currency_code} ${(Number(line.quantity_requested) * Number(line.estimated_unit_price)).toLocaleString()}`}</td></tr>
+                })}</tbody>
               </table>
             </div>
           </section>
           <section className="transaction-panel">
-            <div className="transaction-panel-heading">
-              <div><span className="transaction-kicker">FINANCE REVIEW RECORD</span><h2>Reviewer and notes</h2></div>
-            </div>
-            <div className="transaction-form-grid">
-              <label className="workflow-field"><span>Finance reviewer <b>*</b></span><input value={reviewer} onChange={(event) => setReviewer(event.target.value)} /></label>
-              <label className="workflow-field"><span>Review notes</span><textarea rows={3} value={notes} onChange={(event) => setNotes(event.target.value)} placeholder="Record the outcome or supporting rationale" /></label>
-            </div>
+            <label className="workflow-field"><span>Decision comments{comments.trim() ? '' : ' (required for rejection)'}</span><textarea rows={4} maxLength={2000} value={comments} onChange={(event) => setComments(event.target.value)} /></label>
             <div className="transaction-form-footer">
-              <p>This action records review only; it does not approve funding or issue an order.</p>
+              <p>Finance approval remains distinct from Procurement purchase-order management.</p>
               <div>
                 <Link className="inventory-button inventory-button--secondary" to={`/purchase-requests/${request.id}`}><ArrowLeft size={14} /> Cancel</Link>
-                <button className="inventory-button inventory-button--primary" type="button" onClick={review}><CheckCheck size={14} /> Record Finance review</button>
+                <button className="inventory-button inventory-button--danger" disabled={saving} onClick={() => void decide('Rejected')}>Reject expenditure</button>
+                <button className="inventory-button inventory-button--primary" disabled={saving} onClick={() => void decide('Approved')}><CheckCheck size={14} /> {saving ? 'Recording…' : 'Approve expenditure'}</button>
               </div>
             </div>
           </section>

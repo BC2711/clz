@@ -4,6 +4,7 @@ from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Request, status
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.core.errors import ErrorResponse
@@ -13,7 +14,9 @@ from app.modules.identity.dependencies import (
     require_any_permission,
     require_permission,
 )
-from app.modules.stock_control.models import Stocktake
+from app.modules.identity.models import User
+from app.modules.inventory.models import Category, Store
+from app.modules.stock_control.models import Stocktake, StocktakeCount
 from app.modules.stock_control.schemas import (
     PhysicalCountInput,
     StocktakeAssignments,
@@ -67,18 +70,46 @@ def _remote_address(request: Request) -> str | None:
 
 
 def _stocktake_response(session: Session, stocktake: Stocktake) -> StocktakeResponse:
+    store = session.get(Store, stocktake.store_id)
+    if store is None:
+        raise RuntimeError("A stocktake references a missing store.")
+    category_ids = stocktake_categories(session, stocktake.id)
+    categories = {
+        category.id: category.name
+        for category in session.scalars(select(Category).where(Category.id.in_(category_ids)))
+    }
+    counter_ids = stocktake_counters(session, stocktake.id)
+    counters = {
+        user.id: user.display_name
+        for user in session.scalars(select(User).where(User.id.in_(counter_ids)))
+    }
+    creator = session.get(User, stocktake.created_by_id) if stocktake.created_by_id else None
+    counts = session.execute(
+        select(
+            func.count(StocktakeCount.id),
+            func.count(StocktakeCount.quantity_counted),
+            func.count(StocktakeCount.quantity_verified),
+        ).where(StocktakeCount.stocktake_id == stocktake.id)
+    ).one()
     return StocktakeResponse(
         id=stocktake.id,
         reference=stocktake.reference,
         store_id=stocktake.store_id,
+        store_name=store.name,
         status=stocktake.status,
-        category_ids=stocktake_categories(session, stocktake.id),
-        counter_ids=stocktake_counters(session, stocktake.id),
+        category_ids=category_ids,
+        category_names=[categories[category_id] for category_id in category_ids],
+        counter_ids=counter_ids,
+        counter_names=[counters[counter_id] for counter_id in counter_ids],
         started_at=stocktake.started_at,
         completed_at=stocktake.completed_at,
         notes=stocktake.notes,
         created_by_id=stocktake.created_by_id,
+        created_by_display_name=creator.display_name if creator is not None else None,
         created_at=stocktake.created_at,
+        count_total=counts[0],
+        first_counted_total=counts[1],
+        verification_counted_total=counts[2],
     )
 
 
@@ -323,6 +354,12 @@ def list_verification_counts_endpoint(
                     else None
                 ),
                 verified_by_id=count.verified_by_id,
+                verified_by_display_name=(
+                    session.get(User, count.verified_by_id).display_name
+                    if count.verified_by_id is not None
+                    and session.get(User, count.verified_by_id) is not None
+                    else None
+                ),
                 verified_at=count.verified_at,
                 remarks=count.verification_notes,
             )
@@ -374,6 +411,12 @@ def record_verification_count_endpoint(
         physical_quantity=count.quantity_verified,
         variance=count.quantity_verified - count.quantity_expected,
         verified_by_id=count.verified_by_id,
+        verified_by_display_name=(
+            session.get(User, count.verified_by_id).display_name
+            if count.verified_by_id is not None
+            and session.get(User, count.verified_by_id) is not None
+            else None
+        ),
         verified_at=count.verified_at,
         remarks=count.verification_notes,
     )
@@ -416,6 +459,11 @@ def stocktake_history_endpoint(
             id=row.id,
             action=row.action,
             actor_id=row.actor_id,
+            actor_display_name=(
+                session.get(User, row.actor_id).display_name
+                if row.actor_id is not None and session.get(User, row.actor_id) is not None
+                else None
+            ),
             created_at=row.created_at,
             before_data=row.before_data,
             after_data=row.after_data,

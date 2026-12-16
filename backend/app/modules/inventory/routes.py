@@ -1,5 +1,5 @@
 from decimal import Decimal
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
@@ -207,8 +207,19 @@ def get_items(
     include_inactive: bool = False,
     offset: PageOffset = 0,
     limit: PageLimit = 50,
+    sort_by: Literal[
+        "part_number",
+        "name",
+        "quantity_on_hand",
+        "minimum_stock_level",
+        "maximum_stock_level",
+        "expiry_date",
+        "stock_status",
+    ] = "part_number",
+    sort_order: Literal["asc", "desc"] = "asc",
 ) -> ItemListResponse:
-    if not actor.has_permission("inventory:read") and search is None:
+    search_term = search.strip() if search is not None else None
+    if not actor.has_permission("inventory:read") and not search_term:
         raise HTTPException(
             status_code=403,
             detail={
@@ -218,13 +229,15 @@ def get_items(
         )
     rows, total = list_items(
         session,
-        search=search,
+        search=search_term,
         category_id=category_id,
         store_id=store_id,
         stock_status=stock_status,
         active_only=not include_inactive,
         offset=offset,
         limit=limit,
+        sort_by=sort_by,
+        sort_order=sort_order,
     )
     return ItemListResponse(
         items=[

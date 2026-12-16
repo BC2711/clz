@@ -650,6 +650,8 @@ def create_stock_issue(
             location = session.get(BinLocation, line.bin_location_id)
             if location is None or not location.is_active or location.store_id != store.id:
                 _fail(422, "INVALID_BIN_LOCATION", "The bin location is not in the selected store.")
+            if location.is_quarantine:
+                _fail(422, "QUARANTINE_STOCK_UNAVAILABLE", "Quarantined stock cannot be issued.")
     for req_item_id, quantity in requested_by_line.items():
         if (
             cumulative.get(req_item_id, Decimal("0")) + quantity
@@ -800,6 +802,8 @@ def post_stock_issue(
             location = session.get(BinLocation, line.bin_location_id)
             if location is None or not location.is_active or location.store_id != store.id:
                 _fail(422, "INVALID_BIN_LOCATION", "The bin location is not in the selected store.")
+            if location.is_quarantine:
+                _fail(422, "QUARANTINE_STOCK_UNAVAILABLE", "Quarantined stock cannot be issued.")
 
     now = datetime.now(UTC)
     issue.status = "Completed"
@@ -877,6 +881,8 @@ def available_stock(
         location = session.get(BinLocation, bin_location_id)
         if location is None or not location.is_active or location.store_id != store.id:
             _fail(422, "INVALID_BIN_LOCATION", "The bin location is not in the selected store.")
+        if location.is_quarantine:
+            return Decimal("0")
     statement = select(StockBalance.quantity_on_hand).where(
         StockBalance.item_id == item_id,
         StockBalance.store_id == store_id,

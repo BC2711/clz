@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from decimal import Decimal
 from typing import Annotated
 from uuid import UUID
 
@@ -14,14 +15,16 @@ from app.modules.identity.dependencies import (
     require_any_permission,
     require_permission,
 )
-from app.modules.identity.models import User
-from app.modules.inventory.models import Item
+from app.modules.identity.models import Department, User
+from app.modules.inventory.models import Item, Unit
 from app.modules.procurement.models import (
     GoodsReceivedItem,
     GoodsReceivedNote,
     PurchaseOrder,
+    Supplier,
 )
 from app.modules.requisitions.models import (
+    ApprovalRecord,
     Requisition,
     RequisitionItem,
     StockIssue,
@@ -104,36 +107,128 @@ def _remote_address(request: Request) -> str | None:
     return request.client.host if request.client is not None else None
 
 
-def _requisition_response(
+def _requisition_responses(
     session: Session,
-    requisition: Requisition,
-) -> RequisitionResponse:
-    lines = list(
+    requisitions: list[Requisition],
+) -> list[RequisitionResponse]:
+    if not requisitions:
+        return []
+
+    requisition_ids = {row.id for row in requisitions}
+    requester_ids = {row.requested_by_id for row in requisitions}
+    department_ids = {row.department_id for row in requisitions}
+    approval_rows = list(
         session.scalars(
-            select(RequisitionItem)
-            .where(RequisitionItem.requisition_id == requisition.id)
-            .order_by(RequisitionItem.line_number)
+            select(ApprovalRecord)
+            .where(ApprovalRecord.requisition_id.in_(requisition_ids))
+            .order_by(ApprovalRecord.decided_at, ApprovalRecord.id)
         )
     )
-    return RequisitionResponse(
-        id=requisition.id,
-        reference=requisition.reference,
-        requested_by_id=requisition.requested_by_id,
-        department_id=requisition.department_id,
-        status=requisition.status,
-        requested_at=requisition.requested_at,
-        notes=requisition.notes,
-        items=[
+    approver_ids = {row.approver_id for row in approval_rows}
+    users = {
+        row.id: row
+        for row in session.scalars(
+            select(User).where(User.id.in_(requester_ids | approver_ids))
+        )
+    }
+    departments = {
+        row.id: row
+        for row in session.scalars(select(Department).where(Department.id.in_(department_ids)))
+    }
+    line_rows = session.execute(
+        select(RequisitionItem, Item, Unit)
+        .join(Item, Item.id == RequisitionItem.item_id)
+        .join(Unit, Unit.id == Item.unit_id)
+        .where(RequisitionItem.requisition_id.in_(requisition_ids))
+        .order_by(RequisitionItem.requisition_id, RequisitionItem.line_number)
+    ).all()
+    lines_by_requisition: dict[UUID, list[RequisitionItemResponse]] = {
+        requisition_id: [] for requisition_id in requisition_ids
+    }
+    line_ids = {line.id for line, _, _ in line_rows}
+    issued_quantities = {
+        line_id: quantity
+        for line_id, quantity in session.execute(
+            select(
+                StockIssueItem.requisition_item_id,
+                func.coalesce(func.sum(StockIssueItem.quantity_issued), Decimal("0")),
+            )
+            .join(StockIssue, StockIssue.id == StockIssueItem.stock_issue_id)
+            .where(
+                StockIssue.requisition_id.in_(requisition_ids),
+                StockIssue.posted_at.is_not(None),
+                StockIssueItem.requisition_item_id.in_(line_ids),
+            )
+            .group_by(StockIssueItem.requisition_item_id)
+        )
+    }
+    for line, item, unit in line_rows:
+        lines_by_requisition[line.requisition_id].append(
             RequisitionItemResponse(
                 id=line.id,
                 line_number=line.line_number,
                 item_id=line.item_id,
+                item_part_number=item.part_number,
+                item_name=item.name,
+                unit_name=unit.symbol or unit.name,
                 quantity_requested=line.quantity_requested,
+                quantity_issued=issued_quantities.get(line.id, Decimal("0")),
                 notes=line.notes,
             )
-            for line in lines
-        ],
-    )
+        )
+
+    latest_approvals: dict[UUID, ApprovalRecord] = {}
+    for approval in approval_rows:
+        if approval.requisition_id is not None:
+            latest_approvals[approval.requisition_id] = approval
+
+    responses: list[RequisitionResponse] = []
+    for requisition in requisitions:
+        requester = users.get(requisition.requested_by_id)
+        department = departments.get(requisition.department_id)
+        if requester is None or department is None:
+            raise RuntimeError("A requisition references a missing user or department.")
+        approval = latest_approvals.get(requisition.id)
+        approver = users.get(approval.approver_id) if approval is not None else None
+        if approval is not None and approver is None:
+            raise RuntimeError("An approval record references a missing user.")
+        responses.append(
+            RequisitionResponse(
+                id=requisition.id,
+                reference=requisition.reference,
+                requested_by_id=requisition.requested_by_id,
+                requested_by_display_name=requester.display_name,
+                department_id=requisition.department_id,
+                department_name=department.name,
+                status=requisition.status,
+                requested_at=requisition.requested_at,
+                notes=requisition.notes,
+                rejection_reason=(
+                    approval.comments
+                    if approval is not None and approval.decision == "Rejected"
+                    else None
+                ),
+                latest_approval=(
+                    ApprovalResponse(
+                        id=approval.id,
+                        approver_id=approval.approver_id,
+                        approver_username=approver.username,
+                        approver_display_name=approver.display_name,
+                        decision=approval.decision,
+                        decided_at=approval.decided_at,
+                        comments=approval.comments,
+                    )
+                    if approval is not None and approver is not None
+                    else None
+                ),
+                items=lines_by_requisition[requisition.id],
+            )
+        )
+    return responses
+
+
+def _requisition_response(session: Session, requisition: Requisition) -> RequisitionResponse:
+    return _requisition_responses(session, [requisition])[0]
 
 
 def _goods_received_response(
@@ -145,6 +240,9 @@ def _goods_received_response(
         if note.purchase_order_id is not None
         else None
     )
+    supplier = session.get(Supplier, note.supplier_id)
+    if supplier is None:
+        raise RuntimeError("A goods received note references a missing supplier.")
     rows = list(
         session.scalars(
             select(GoodsReceivedItem)
@@ -152,16 +250,21 @@ def _goods_received_response(
             .order_by(GoodsReceivedItem.line_number)
         )
     )
+    receiver = session.get(User, note.received_by_id)
+    if receiver is None:
+        raise RuntimeError("A goods received note references a missing user.")
     item_ids = {row.item_id for row in rows}
     items = {item.id: item for item in session.scalars(select(Item).where(Item.id.in_(item_ids)))}
     return GoodsReceivedNoteResponse(
         id=note.id,
         reference=note.reference,
         supplier_id=note.supplier_id,
+        supplier_name=supplier.name,
         purchase_order_id=note.purchase_order_id,
         purchase_order_number=purchase_order.reference if purchase_order is not None else None,
         receiving_store_id=note.receiving_store_id,
         received_by_id=note.received_by_id,
+        received_by_display_name=receiver.display_name,
         received_at=note.received_at,
         delivery_reference=note.supplier_document_reference,
         status=note.status,
@@ -198,12 +301,16 @@ def _stock_issue_response(session: Session, issue: StockIssue) -> StockIssueResp
             .order_by(StockIssueItem.line_number)
         )
     )
+    issuer = session.get(User, issue.issued_by_id)
+    if issuer is None:
+        raise RuntimeError("A stock issue references a missing user.")
     return StockIssueResponse(
         id=issue.id,
         reference=issue.reference,
         requisition_id=issue.requisition_id,
         department_id=issue.department_id,
         issued_by_id=issue.issued_by_id,
+        issued_by_display_name=issuer.display_name,
         status=issue.status,
         issued_at=issue.issued_at,
         posted_at=issue.posted_at,
@@ -309,7 +416,7 @@ def list_requisitions_endpoint(
         status_filter=status_filter,
     )
     return RequisitionPage(
-        items=[_requisition_response(session, item) for item in requisitions],
+        items=_requisition_responses(session, requisitions),
         offset=offset,
         limit=limit,
         total=total,
@@ -335,7 +442,7 @@ def list_pending_approval_endpoint(
         status_filter="Pending Approval",
     )
     return RequisitionPage(
-        items=[_requisition_response(session, row) for row in rows],
+        items=_requisition_responses(session, rows),
         offset=offset,
         limit=limit,
         total=total,
@@ -586,7 +693,7 @@ def list_awaiting_issue_endpoint(
         session.scalars(statement.order_by(Requisition.requested_at).offset(offset).limit(limit))
     )
     return RequisitionPage(
-        items=[_requisition_response(session, row) for row in rows],
+        items=_requisition_responses(session, rows),
         offset=offset,
         limit=limit,
         total=total,

@@ -262,8 +262,10 @@ class PurchaseOrderItemInput(BaseModel):
 
     @model_validator(mode="after")
     def validate_order_item(self) -> PurchaseOrderItemInput:
-        if self.item_id is None and self.purchase_request_item_id is None and not (
-            self.description and self.description.strip()
+        if (
+            self.item_id is None
+            and self.purchase_request_item_id is None
+            and not (self.description and self.description.strip())
         ):
             raise ValueError("An order item needs an item ID, request line, or description.")
         if (self.unit_price is None) != (self.currency_code is None):

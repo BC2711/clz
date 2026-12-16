@@ -1,146 +1,85 @@
-import { useCallback, useMemo, useState } from 'react'
+import { useCallback, useMemo } from 'react'
 import type { ReactNode } from 'react'
-import { initialStockAdjustments } from '../data/mockStockControls'
-import { useInventory } from './useInventory'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
-  StockAdjustmentContext,
-  type NewStockAdjustment,
-  type StockAdjustmentResult,
-} from './StockAdjustmentContextValue'
-
-let nextAdjustmentNumber = 27
+  approveStockAdjustment,
+  createStockAdjustment,
+  getAllStockAdjustments,
+  postStockAdjustment,
+} from '../services/api/stockControl'
+import { usePermissions } from './usePermissions'
+import { StockAdjustmentContext } from './StockAdjustmentContextValue'
 
 export function StockAdjustmentProvider({
   children,
 }: {
   children: ReactNode
 }) {
-  const [adjustments, setAdjustments] = useState(initialStockAdjustments)
-  const { applyStockAdjustment } = useInventory()
+  const queryClient = useQueryClient()
+  const { hasPermission } = usePermissions()
+  const canReadAdjustments =
+    hasPermission('stock_adjustments:manage') ||
+    hasPermission('stock_adjustments:approve')
+  const adjustmentsQuery = useQuery({
+    queryKey: ['stock-adjustments'],
+    queryFn: ({ signal }) => getAllStockAdjustments(signal),
+    enabled: canReadAdjustments,
+  })
 
-  const createAdjustment = useCallback(
-    (input: NewStockAdjustment, submitForApproval: boolean) => {
-      const number = nextAdjustmentNumber++
-      const adjustment = {
-        ...input,
-        id: `adjustment-demo-${number}`,
-        reference: `ADJ-${new Date().getFullYear()}-${String(number).padStart(3, '0')}`,
-        status: submitForApproval ? 'Pending Approval' as const : 'Draft' as const,
+  const refreshAdjustments = useCallback(
+    async (refreshInventory = false) => {
+      await queryClient.invalidateQueries({ queryKey: ['stock-adjustments'] })
+      if (refreshInventory) {
+        await queryClient.invalidateQueries({ queryKey: ['inventory'] })
       }
-      setAdjustments((current) => [adjustment, ...current])
+    },
+    [queryClient],
+  )
+
+  const createRequest = useCallback(
+    async (payload: Parameters<typeof createStockAdjustment>[0]) => {
+      const adjustment = await createStockAdjustment(payload)
+      await refreshAdjustments()
       return adjustment
     },
-    [],
+    [refreshAdjustments],
   )
 
-  const submitDraftAdjustment = useCallback(
-    (id: string): StockAdjustmentResult => {
-      const adjustment = adjustments.find((record) => record.id === id)
-      if (!adjustment) return { ok: false, error: 'Adjustment request not found.' }
-      if (adjustment.status !== 'Draft') {
-        return { ok: false, error: 'Only draft adjustments can be submitted.' }
-      }
-      setAdjustments((current) =>
-        current.map((record) =>
-          record.id === id
-            ? { ...record, status: 'Pending Approval' }
-            : record,
-        ),
-      )
-      return { ok: true }
+  const approveRequest = useCallback(
+    async (id: string, comments: string) => {
+      const adjustment = await approveStockAdjustment(id, comments.trim() || null)
+      await refreshAdjustments()
+      return adjustment
     },
-    [adjustments],
+    [refreshAdjustments],
   )
 
-  const approveAdjustment = useCallback(
-    (id: string, approverName: string): StockAdjustmentResult => {
-      const adjustment = adjustments.find((record) => record.id === id)
-      if (!adjustment) return { ok: false, error: 'Adjustment request not found.' }
-      if (adjustment.status !== 'Pending Approval') {
-        return {
-          ok: false,
-          error: 'Only pending adjustment requests can be approved.',
-        }
-      }
-      const submittedApprover = approverName.trim()
-      if (!submittedApprover) {
-        return { ok: false, error: 'Enter the authorised approver name.' }
-      }
-      if (
-        submittedApprover.toLocaleLowerCase() !==
-        adjustment.authorisedApprover.trim().toLocaleLowerCase()
-      ) {
-        return {
-          ok: false,
-          error: 'The approver name does not match the authorised approver on this request.',
-        }
-      }
-
-      setAdjustments((current) =>
-        current.map((record) =>
-          record.id === id
-            ? {
-                ...record,
-                status: 'Approved',
-                approvedBy: submittedApprover,
-                approvedAt: new Date().toISOString(),
-              }
-            : record,
-        ),
-      )
-      return { ok: true }
+  const postRequest = useCallback(
+    async (id: string) => {
+      const adjustment = await postStockAdjustment(id)
+      await refreshAdjustments(true)
+      return adjustment
     },
-    [adjustments],
-  )
-
-  const postAdjustment = useCallback(
-    (id: string): StockAdjustmentResult => {
-      const adjustment = adjustments.find((record) => record.id === id)
-      if (!adjustment) return { ok: false, error: 'Adjustment request not found.' }
-      if (adjustment.status !== 'Approved') {
-        return {
-          ok: false,
-          error: 'An adjustment must be approved before it can be posted.',
-        }
-      }
-
-      const result = applyStockAdjustment(
-        adjustment.itemId,
-        adjustment.previousBalance,
-        adjustment.proposedBalance,
-      )
-      if (!result.ok) return result
-
-      setAdjustments((current) =>
-        current.map((record) =>
-          record.id === id
-            ? {
-                ...record,
-                status: 'Posted',
-                postedAt: new Date().toISOString(),
-              }
-            : record,
-        ),
-      )
-      return { ok: true }
-    },
-    [adjustments, applyStockAdjustment],
+    [refreshAdjustments],
   )
 
   const value = useMemo(
     () => ({
-      adjustments,
-      createAdjustment,
-      submitDraftAdjustment,
-      approveAdjustment,
-      postAdjustment,
+      adjustments: adjustmentsQuery.data ?? [],
+      isLoading: canReadAdjustments && adjustmentsQuery.isPending,
+      error: adjustmentsQuery.error,
+      createAdjustment: createRequest,
+      approveAdjustment: approveRequest,
+      postAdjustment: postRequest,
     }),
     [
-      adjustments,
-      createAdjustment,
-      submitDraftAdjustment,
-      approveAdjustment,
-      postAdjustment,
+      adjustmentsQuery.data,
+      adjustmentsQuery.isPending,
+      adjustmentsQuery.error,
+      canReadAdjustments,
+      createRequest,
+      approveRequest,
+      postRequest,
     ],
   )
 

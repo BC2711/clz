@@ -141,7 +141,7 @@ export function buildReportRows(
           item.currentQuantity <= item.minimumLevel ? 'At or below minimum' : 'In range',
         binLocation: item.binLocation,
         minimumLevel: item.minimumLevel,
-        maximumLevel: item.maximumLevel,
+        maximumLevel: item.maximumLevel ?? undefined,
       }))
     case 'departmental-stock':
     case 'stock-issuing':

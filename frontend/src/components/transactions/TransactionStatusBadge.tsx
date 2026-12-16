@@ -11,7 +11,9 @@ export function TransactionStatusBadge({
   source: StockTransactionSource
 }) {
   const label =
-    status === 'Confirmed' ? `Confirmed (${source})` : status
+    status === 'Confirmed'
+      ? `Confirmed (${source === 'api' ? 'live' : source})`
+      : status
   const statusClass =
     status === 'Confirmed'
       ? 'confirmed'

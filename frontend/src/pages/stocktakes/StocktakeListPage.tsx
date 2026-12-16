@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom'
 import { StocktakeStatusBadge } from '../../components/stocktake/StocktakeStatusBadge'
 import { PageState } from '../../components/ui/PageState'
 import { useStocktakes } from '../../context/useStocktakes'
-import { useInventory } from '../../context/useInventory'
+import { usePermissions } from '../../context/usePermissions'
 
 function formatDate(value: string): string {
   return new Intl.DateTimeFormat('en', {
@@ -14,11 +14,36 @@ function formatDate(value: string): string {
 }
 
 export function StocktakeListPage() {
-  const { stocktakes } = useStocktakes()
-  const { items } = useInventory()
-  const counting = stocktakes.filter((session) => session.status === 'Counting').length
-  const verifying = stocktakes.filter((session) => session.status === 'Verification').length
-  const completed = stocktakes.filter((session) => session.status === 'Completed').length
+  const { stocktakes, isLoading, error } = useStocktakes()
+  const { hasPermission } = usePermissions()
+  const canManage = hasPermission('stocktakes:manage')
+  const counting = stocktakes.filter(
+    (session) =>
+      session.status === 'In Progress' &&
+      session.first_counted_total < session.count_total,
+  ).length
+  const verifying = stocktakes.filter(
+    (session) =>
+      session.status === 'In Progress' &&
+      session.first_counted_total === session.count_total &&
+      session.verification_counted_total < session.count_total,
+  ).length
+  const completed = stocktakes.filter(
+    (session) => session.status === 'Completed',
+  ).length
+
+  if (isLoading) {
+    return <PageState kind="loading" title="Loading stocktake sessions" />
+  }
+  if (error) {
+    return (
+      <PageState
+        kind="error"
+        title="Stocktake sessions could not be loaded"
+        description={error.message}
+      />
+    )
+  }
 
   return (
     <div className="page workflow-page stock-control-page">
@@ -28,7 +53,11 @@ export function StocktakeListPage() {
           <h1>Stocktakes</h1>
           <p>Plan counts, monitor progress, and review verified count reports.</p>
         </div>
-        <span className="workflow-demo-label">DEMO WORKFLOW</span>
+        {canManage && (
+          <Link className="inventory-button inventory-button--primary" to="/stocktakes/new">
+            <Plus size={15} /> Create stocktake
+          </Link>
+        )}
       </div>
       <PageState
         kind="success"
@@ -57,11 +86,8 @@ export function StocktakeListPage() {
           <div>
             <span className="transaction-kicker">STOCKTAKE SESSIONS</span>
             <h2>Session register</h2>
-            <p>{stocktakes.length} sessions · illustrative data and current-tab demo sessions</p>
+            <p>{stocktakes.length} sessions from the CLZ API</p>
           </div>
-          <Link className="inventory-button inventory-button--primary" to="/stocktakes/new">
-            <Plus size={15} /> Create stocktake
-          </Link>
         </div>
         {stocktakes.length ? (
           <div className="transaction-table-scroll">
@@ -79,30 +105,25 @@ export function StocktakeListPage() {
                 </tr>
               </thead>
               <tbody>
-                {stocktakes.map((session) => {
-                  const counted = session.lines.filter(
-                    (line) => line.physicalCount !== null,
-                  ).length
-                  const verified = session.lines.filter(
-                    (line) => line.verificationCount !== null,
-                  ).length
-                  return (
-                    <tr key={session.id}>
-                      <td><strong>{session.reference}</strong></td>
-                      <td>{session.store}</td>
-                      <td>{session.categories.join(', ')}</td>
-                      <td>{session.lines.length}</td>
-                      <td>{counted}/{session.lines.length} counted · {verified}/{session.lines.length} verified</td>
-                      <td>{formatDate(session.createdAt)}</td>
-                      <td><StocktakeStatusBadge status={session.status} /></td>
-                      <td>
-                        <Link className="workflow-table-action" to={`/stocktakes/${session.id}`}>
-                          <Eye size={14} /> Open
-                        </Link>
-                      </td>
-                    </tr>
-                  )
-                })}
+                {stocktakes.map((session) => (
+                  <tr key={session.id}>
+                    <td><strong>{session.reference}</strong></td>
+                    <td>{session.store_name}</td>
+                    <td>{session.category_names.join(', ')}</td>
+                    <td>{session.count_total}</td>
+                    <td>
+                      {session.first_counted_total}/{session.count_total} counted ·{' '}
+                      {session.verification_counted_total}/{session.count_total} verified
+                    </td>
+                    <td>{formatDate(session.created_at)}</td>
+                    <td><StocktakeStatusBadge status={session.status} /></td>
+                    <td>
+                      <Link className="workflow-table-action" to={`/stocktakes/${session.id}`}>
+                        <Eye size={14} /> Open
+                      </Link>
+                    </td>
+                  </tr>
+                ))}
               </tbody>
             </table>
           </div>
@@ -113,14 +134,9 @@ export function StocktakeListPage() {
             description="Create a session to assign counters and begin a blind physical count."
           />
         )}
-        {items.length === 0 && (
-          <div className="workflow-error" role="alert">
-            Inventory items are unavailable; a stocktake cannot be created without countable items.
-          </div>
-        )}
       </section>
       <div className="stocktake-quick-links">
-        <Link to="/stocktakes/new"><ClipboardCheck size={15} /> New session</Link>
+        {canManage && <Link to="/stocktakes/new"><ClipboardCheck size={15} /> New session</Link>}
         <Link to="/stock-adjustments">Stock adjustment workflow</Link>
       </div>
     </div>

@@ -1,8 +1,14 @@
-from sqlalchemy import create_engine
+import uuid
+
+import pytest
+from sqlalchemy import create_engine, event
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
 from sqlalchemy.schema import CheckConstraint
 from sqlalchemy.sql.sqltypes import Numeric
 
 from app.db.models import Base, Item, StockBalance, StockTransaction
+from app.modules.platform.models import AuditLog, Notification
 
 EXPECTED_TABLES = {
     "users",
@@ -29,6 +35,9 @@ EXPECTED_TABLES = {
     "purchase_request_items",
     "purchase_orders",
     "purchase_order_items",
+    "purchase_request_approvals",
+    "supplier_quotations",
+    "supplier_quotation_items",
     "goods_received_notes",
     "goods_received_items",
     "stock_returns",
@@ -98,8 +107,52 @@ def test_inventory_and_ledger_models_include_master_limits_and_snapshots() -> No
     } <= set(StockTransaction.__table__.columns.keys())
 
 
+def test_audit_and_notification_models_include_request_and_deduplication_fields() -> None:
+    assert {
+        "module",
+        "before_data",
+        "after_data",
+        "request_metadata",
+        "remote_address",
+    } <= set(AuditLog.__table__.columns.keys())
+    assert {"notification_type", "dedupe_key", "read_at"} <= set(
+        Notification.__table__.columns.keys()
+    )
+    assert any(
+        constraint.name == "notification_user_dedupe_key"
+        for constraint in Notification.__table__.constraints
+    )
+
+
 def test_schema_can_be_created_with_sqlalchemy_ddl() -> None:
     engine = create_engine("sqlite+pysqlite:///:memory:")
     Base.metadata.create_all(engine)
 
     assert set(Base.metadata.tables) == EXPECTED_TABLES
+
+
+def test_foreign_keys_reject_invalid_stock_balance_and_rollback() -> None:
+    engine = create_engine("sqlite+pysqlite:///:memory:")
+
+    @event.listens_for(engine, "connect")
+    def enable_foreign_keys(connection, _record) -> None:
+        connection.execute("PRAGMA foreign_keys=ON")
+
+    Base.metadata.create_all(engine)
+    balance_id = uuid.uuid4()
+    with Session(engine) as session:
+        session.add(
+            StockBalance(
+                id=balance_id,
+                item_id=uuid.uuid4(),
+                store_id=uuid.uuid4(),
+                quantity_on_hand=1,
+            )
+        )
+        with pytest.raises(IntegrityError):
+            session.commit()
+        session.rollback()
+
+        assert session.get(StockBalance, balance_id) is None
+
+    engine.dispose()

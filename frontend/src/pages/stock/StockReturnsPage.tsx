@@ -1,13 +1,17 @@
 import { useMemo, useState } from 'react'
 import type { FormEvent } from 'react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Eye, Plus, RotateCcw, X } from 'lucide-react'
 import { ConfirmationDialog } from '../../components/inventory/ConfirmationDialog'
 import { TransactionStatusBadge } from '../../components/transactions/TransactionStatusBadge'
 import { PageState } from '../../components/ui/PageState'
 import { useInventory } from '../../context/useInventory'
-import { useStockTransactions } from '../../context/useStockTransactions'
-import { requisitionDepartments } from '../../data/mockRequisitions'
-import type { StockReturn } from '../../data/mockStockTransactions'
+import {
+  confirmStockReturn,
+  createStockReturn,
+  getAllStockReturns,
+} from '../../services/api/stockOperations'
+import { getAllStockIssues } from '../../services/api/requisitions'
 
 function today(): string {
   const date = new Date()
@@ -19,114 +23,145 @@ function formatDate(value: string): string {
     day: '2-digit',
     month: 'short',
     year: 'numeric',
-  }).format(new Date(`${value}T00:00:00`))
+  }).format(new Date(value))
 }
 
-function ReturnDetails({ stockReturn }: { stockReturn: StockReturn }) {
-  return (
-    <section className="transaction-panel transaction-details">
-      <div className="transaction-panel-heading">
-        <div>
-          <span className="transaction-kicker">DEPARTMENT RETURN</span>
-          <h2>{stockReturn.reference}</h2>
-        </div>
-        <TransactionStatusBadge status={stockReturn.status} source={stockReturn.source} />
-      </div>
-      <dl className="transaction-meta-grid">
-        <div><dt>Department</dt><dd>{stockReturn.department}</dd></div>
-        <div><dt>Item</dt><dd>{stockReturn.partNumber} · {stockReturn.description}</dd></div>
-        <div><dt>Quantity returned</dt><dd>{stockReturn.quantity} {stockReturn.unit}</dd></div>
-        <div><dt>Condition</dt><dd>{stockReturn.condition}</dd></div>
-        <div><dt>Responsible person</dt><dd>{stockReturn.responsiblePerson}</dd></div>
-        <div><dt>Return date</dt><dd>{formatDate(stockReturn.returnDate)}</dd></div>
-      </dl>
-      {stockReturn.remarks && (
-        <p className="transaction-remarks"><strong>Remarks:</strong> {stockReturn.remarks}</p>
-      )}
-      <div className="transaction-demo-note">
-        Demo confirmations are session-only. This record does not update inventory balances or create a live stock movement.
-      </div>
-    </section>
-  )
+function formatQuantity(value: number | string): string {
+  const parsed = Number(value)
+  return Number.isInteger(parsed) ? String(parsed) : String(parsed)
 }
 
 export function StockReturnsPage() {
+  const queryClient = useQueryClient()
   const { items } = useInventory()
-  const {
-    stockReturns,
-    createStockReturn,
-    confirmStockReturn,
-  } = useStockTransactions()
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [formOpen, setFormOpen] = useState(false)
-  const [department, setDepartment] = useState(requisitionDepartments[0])
-  const [itemId, setItemId] = useState(items[0]?.id ?? '')
+  const [issueItemId, setIssueItemId] = useState('')
   const [quantity, setQuantity] = useState('1')
   const [condition, setCondition] = useState('')
-  const [responsiblePerson, setResponsiblePerson] = useState('')
   const [returnDate, setReturnDate] = useState(today)
   const [remarks, setRemarks] = useState('')
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const [confirmId, setConfirmId] = useState<string | null>(null)
 
-  const selectedReturn = useMemo(
+  const returnsQuery = useQuery({
+    queryKey: ['stock-returns'],
+    queryFn: ({ signal }) => getAllStockReturns(signal),
+  })
+  const issuesQuery = useQuery({
+    queryKey: ['stock-issues', 'all'],
+    queryFn: ({ signal }) => getAllStockIssues(undefined, signal),
+  })
+  const createMutation = useMutation({
+    mutationFn: createStockReturn,
+    onSuccess: async (created) => {
+      await queryClient.invalidateQueries({ queryKey: ['stock-returns'] })
+      setSelectedId(created.id)
+      setFormOpen(false)
+      setError('')
+      setNotice(`${created.reference} saved pending confirmation.`)
+    },
+    onError: (cause: Error) => setError(cause.message),
+  })
+  const confirmMutation = useMutation({
+    mutationFn: ({
+      id,
+      items: acceptedItems,
+    }: {
+      id: string
+      items: Array<{ stock_return_item_id: string; quantity_accepted: number }>
+    }) => confirmStockReturn(id, { items: acceptedItems }),
+    onSuccess: async (confirmed) => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['stock-returns'] }),
+        queryClient.invalidateQueries({ queryKey: ['inventory', 'all'] }),
+      ])
+      setSelectedId(confirmed.id)
+      setNotice(`${confirmed.reference} confirmed and posted to stock.`);
+      setError('')
+      setConfirmId(null)
+    },
+    onError: (cause: Error) => {
+      setError(cause.message)
+      setNotice('')
+      setConfirmId(null)
+    },
+  })
+
+  const returns = returnsQuery.data ?? []
+  const issueLines = useMemo(
     () =>
-      stockReturns.find((record) => record.id === selectedId) ??
-      stockReturns[0],
-    [selectedId, stockReturns],
+      (issuesQuery.data ?? [])
+        .filter((issue) => issue.posted_at)
+        .flatMap((issue) =>
+          issue.items.map((line) => ({
+            ...line,
+            issueReference: issue.reference,
+            departmentId: issue.department_id,
+            issueDate: issue.issued_at,
+          })),
+        ),
+    [issuesQuery.data],
   )
-  const pendingCount = stockReturns.filter(
-    (record) => record.status === 'Pending confirmation',
-  ).length
-  const confirmedCount = stockReturns.filter(
-    (record) => record.status === 'Confirmed' && record.source === 'sample',
-  ).length
-  const pendingConfirmation = stockReturns.find((record) => record.id === confirmId)
+  const selectedIssueLine = issueLines.find((line) => line.id === issueItemId)
+  const selectedReturn =
+    returns.find((record) => record.id === selectedId) ?? returns[0]
+  const pendingConfirmation = returns.find((record) => record.id === confirmId)
+  const pendingCount = returns.filter((record) => record.status === 'Draft').length
+  const confirmedCount = returns.filter((record) => record.status === 'Confirmed').length
+  const itemById = useMemo(() => new Map(items.map((item) => [item.id, item])), [items])
+  const isLoading = returnsQuery.isLoading || issuesQuery.isLoading
+  const loadError = returnsQuery.error ?? issuesQuery.error
 
   const saveReturn = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
-    const item = items.find((record) => record.id === itemId)
+    setError('')
     const parsedQuantity = Number(quantity)
-    if (!item) return setError('Select a valid inventory item.')
-    if (!Number.isSafeInteger(parsedQuantity) || parsedQuantity <= 0) {
-      return setError('Enter a positive whole-number quantity returned.')
+    if (!selectedIssueLine) return setError('Select an item from a posted stock issue.')
+    if (!Number.isFinite(parsedQuantity) || parsedQuantity <= 0) {
+      return setError('Enter a positive quantity returned.')
     }
     if (!condition.trim()) return setError('Describe the returned item condition.')
-    if (!responsiblePerson.trim()) return setError('Enter the responsible person.')
     if (!returnDate) return setError('Select the return date.')
 
-    const stockReturn = createStockReturn({
-      department,
-      itemId: item.id,
-      partNumber: item.partNumber,
-      description: item.description,
-      unit: item.unit,
-      quantity: parsedQuantity,
-      condition: condition.trim(),
-      responsiblePerson: responsiblePerson.trim(),
-      returnDate,
-      remarks: remarks.trim(),
+    createMutation.mutate({
+      department_id: selectedIssueLine.departmentId,
+      returned_at: new Date(`${returnDate}T12:00:00`).toISOString(),
+      remarks: remarks.trim() || null,
+      items: [
+        {
+          item_id: selectedIssueLine.item_id,
+          store_id: selectedIssueLine.store_id,
+          bin_location_id: selectedIssueLine.bin_location_id,
+          stock_issue_item_id: selectedIssueLine.id,
+          quantity_returned: parsedQuantity,
+          condition: condition.trim(),
+        },
+      ],
     })
-    setSelectedId(stockReturn.id)
-    setFormOpen(false)
-    setError('')
-    setNotice(`${stockReturn.reference} saved pending confirmation. No stock was changed.`)
   }
 
-  const confirmReturn = () => {
+  const onConfirmReturn = () => {
     if (!pendingConfirmation) return
-    const result = confirmStockReturn(pendingConfirmation.id)
-    if (!result.ok) {
-      setError(result.error)
-      setNotice('')
-      setConfirmId(null)
-      return
-    }
-    setSelectedId(pendingConfirmation.id)
-    setNotice(`${pendingConfirmation.reference} confirmed in demo mode; no live stock balance changed.`)
-    setError('')
-    setConfirmId(null)
+    confirmMutation.mutate({
+      id: pendingConfirmation.id,
+      items: pendingConfirmation.items.map((line) => ({
+        stock_return_item_id: line.id,
+        quantity_accepted: Number(line.quantity_returned),
+      })),
+    })
+  }
+
+  if (isLoading) {
+    return <div className="page workflow-page"><PageState kind="loading" /></div>
+  }
+  if (loadError) {
+    return (
+      <div className="page workflow-page">
+        <PageState kind="error" title="Could not load stock returns" description={loadError.message} />
+      </div>
+    )
   }
 
   return (
@@ -135,15 +170,9 @@ export function StockReturnsPage() {
         <div>
           <div className="eyebrow">INVENTORY</div>
           <h1>Stock returns</h1>
-          <p>Record unused goods returned by departments and review return history.</p>
+          <p>Record unused goods returned by departments and post accepted quantities to stock.</p>
         </div>
-        <span className="workflow-demo-label">DEMO CONFIRMATION</span>
       </div>
-      <PageState
-        kind="success"
-        title="Returns remain pending until confirmed"
-        description="Demo confirmations are explicit and session-only. No live stock balance changes are made."
-      />
       {notice && <div className="workflow-notice" role="status">{notice}</div>}
       {error && <div className="workflow-error" role="alert">{error}</div>}
 
@@ -151,12 +180,12 @@ export function StockReturnsPage() {
         <div className="workflow-metric-card">
           <span className="workflow-metric-card__label">Pending confirmation</span>
           <strong>{pendingCount}</strong>
-          <small>Not shown as completed movements</small>
+          <small>Draft returns awaiting physical review</small>
         </div>
         <div className="workflow-metric-card">
-          <span className="workflow-metric-card__label">Sample history</span>
+          <span className="workflow-metric-card__label">Posted returns</span>
           <strong>{confirmedCount}</strong>
-          <small>Illustrative records only</small>
+          <small>Confirmed movements recorded in stock</small>
         </div>
       </div>
 
@@ -172,31 +201,32 @@ export function StockReturnsPage() {
             </button>
           </div>
           <form className="transaction-form-grid" onSubmit={saveReturn} noValidate>
-            <label className="workflow-field">
-              <span>Department <b>*</b></span>
-              <select value={department} onChange={(event) => setDepartment(event.target.value)}>
-                {requisitionDepartments.map((name) => <option key={name}>{name}</option>)}
+            <label className="workflow-field transaction-full-width">
+              <span>Issued item and department <b>*</b></span>
+              <select required value={issueItemId} onChange={(event) => setIssueItemId(event.target.value)}>
+                <option value="">Select a posted stock issue line</option>
+                {issueLines.map((line) => {
+                  const item = itemById.get(line.item_id)
+                  return (
+                    <option key={line.id} value={line.id}>
+                      {line.issueReference} · {item?.partNumber ?? line.item_id} · Department {line.departmentId}
+                    </option>
+                  )
+                })}
               </select>
             </label>
-            <label className="workflow-field">
-              <span>Item <b>*</b></span>
-              <select value={itemId} onChange={(event) => setItemId(event.target.value)}>
-                {items.map((item) => (
-                  <option key={item.id} value={item.id}>{item.partNumber} — {item.description}</option>
-                ))}
-              </select>
-            </label>
+            {selectedIssueLine && (
+              <p className="transaction-full-width">
+                Issued quantity: {formatQuantity(selectedIssueLine.quantity_issued)} · Source location: {selectedIssueLine.store_id}
+              </p>
+            )}
             <label className="workflow-field">
               <span>Quantity returned <b>*</b></span>
-              <input type="number" min="1" step="1" inputMode="numeric" value={quantity} onChange={(event) => setQuantity(event.target.value)} />
+              <input type="number" min="0.000001" step="any" inputMode="decimal" value={quantity} onChange={(event) => setQuantity(event.target.value)} />
             </label>
             <label className="workflow-field">
               <span>Condition <b>*</b></span>
-              <input value={condition} onChange={(event) => setCondition(event.target.value)} placeholder="Describe observed condition" />
-            </label>
-            <label className="workflow-field">
-              <span>Responsible person <b>*</b></span>
-              <input value={responsiblePerson} onChange={(event) => setResponsiblePerson(event.target.value)} />
+              <input required value={condition} onChange={(event) => setCondition(event.target.value)} placeholder="Describe observed condition" />
             </label>
             <label className="workflow-field">
               <span>Return date <b>*</b></span>
@@ -207,13 +237,13 @@ export function StockReturnsPage() {
               <textarea rows={2} value={remarks} onChange={(event) => setRemarks(event.target.value)} />
             </label>
             <div className="transaction-form-footer transaction-full-width">
-              <p>New records are saved as <strong>Pending confirmation</strong>; saving does not complete a movement.</p>
+              <p>New returns are saved as drafts and do not affect stock until confirmed.</p>
               <div>
                 <button className="inventory-button inventory-button--secondary" type="button" onClick={() => { setFormOpen(false); setError('') }}>
                   Cancel
                 </button>
-                <button className="inventory-button inventory-button--primary" type="submit">
-                  <RotateCcw size={14} /> Save pending return
+                <button className="inventory-button inventory-button--primary" type="submit" disabled={createMutation.isPending || issueLines.length === 0}>
+                  <RotateCcw size={14} /> {createMutation.isPending ? 'Saving…' : 'Save pending return'}
                 </button>
               </div>
             </div>
@@ -227,7 +257,7 @@ export function StockReturnsPage() {
             <div>
               <span className="transaction-kicker">RETURN HISTORY</span>
               <h2>Department returns</h2>
-              <p>{stockReturns.length} records · sample and current-tab demo data</p>
+              <p>{returns.length} records</p>
             </div>
             <button
               className="inventory-button inventory-button--primary"
@@ -237,27 +267,27 @@ export function StockReturnsPage() {
               <Plus size={15} /> Record return
             </button>
           </div>
-          {stockReturns.length ? (
+          {returns.length ? (
             <div className="transaction-table-scroll">
               <table className="transaction-table transaction-register-table">
                 <thead>
                   <tr>
                     <th scope="col">REFERENCE</th>
                     <th scope="col">DEPARTMENT</th>
-                    <th scope="col">ITEM</th>
+                    <th scope="col">ITEMS</th>
                     <th scope="col">DATE</th>
                     <th scope="col">STATUS</th>
                     <th scope="col">ACTION</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {stockReturns.map((record) => (
+                  {returns.map((record) => (
                     <tr key={record.id}>
                       <td><strong>{record.reference}</strong></td>
-                      <td>{record.department}</td>
-                      <td>{record.partNumber}</td>
-                      <td>{formatDate(record.returnDate)}</td>
-                      <td><TransactionStatusBadge status={record.status} source={record.source} /></td>
+                      <td>{record.department_id}</td>
+                      <td>{record.items.length}</td>
+                      <td>{formatDate(record.returned_at)}</td>
+                      <td><TransactionStatusBadge status={record.status === 'Confirmed' ? 'Confirmed' : 'Pending confirmation'} source="api" /></td>
                       <td>
                         <button className="workflow-table-action" type="button" onClick={() => setSelectedId(record.id)}>
                           <Eye size={14} /> View
@@ -273,13 +303,43 @@ export function StockReturnsPage() {
           )}
         </section>
         {selectedReturn ? (
-          <section className="transaction-detail-stack">
-            <ReturnDetails stockReturn={selectedReturn} />
-            {selectedReturn.status === 'Pending confirmation' && (
+          <section className="transaction-panel transaction-details">
+            <div className="transaction-panel-heading">
+              <div>
+                <span className="transaction-kicker">DEPARTMENT RETURN</span>
+                <h2>{selectedReturn.reference}</h2>
+              </div>
+              <TransactionStatusBadge status={selectedReturn.status === 'Confirmed' ? 'Confirmed' : 'Pending confirmation'} source="api" />
+            </div>
+            <dl className="transaction-meta-grid">
+              <div><dt>Department ID</dt><dd>{selectedReturn.department_id}</dd></div>
+              <div><dt>Return date</dt><dd>{formatDate(selectedReturn.returned_at)}</dd></div>
+              <div><dt>Returned by</dt><dd>{selectedReturn.returned_by_id}</dd></div>
+            </dl>
+            <div className="transaction-table-scroll">
+              <table className="transaction-table">
+                <thead><tr><th>ITEM</th><th>RETURNED</th><th>ACCEPTED</th><th>CONDITION</th></tr></thead>
+                <tbody>
+                  {selectedReturn.items.map((line) => {
+                    const item = itemById.get(line.item_id)
+                    return (
+                      <tr key={line.id}>
+                        <td>{item?.partNumber ?? line.item_id} · {item?.description ?? 'Inventory item'}</td>
+                        <td>{formatQuantity(line.quantity_returned)}</td>
+                        <td>{formatQuantity(line.quantity_accepted)}</td>
+                        <td>{line.condition ?? '—'}</td>
+                      </tr>
+                    )
+                  })}
+                </tbody>
+              </table>
+            </div>
+            {selectedReturn.remarks && <p className="transaction-remarks"><strong>Remarks:</strong> {selectedReturn.remarks}</p>}
+            {selectedReturn.status === 'Draft' && (
               <div className="transaction-confirm-row">
-                <span>Confirm only after the returned goods have been physically reviewed.</span>
+                <span>Confirm after physically checking every returned line. The full returned quantity will be accepted.</span>
                 <button className="inventory-button inventory-button--primary" type="button" onClick={() => setConfirmId(selectedReturn.id)}>
-                  Confirm return (demo)
+                  Confirm return
                 </button>
               </div>
             )}
@@ -292,10 +352,10 @@ export function StockReturnsPage() {
       </div>
       {pendingConfirmation && (
         <ConfirmationDialog
-          title="Confirm this demo return?"
-          description="This records a demo-only confirmation in the current tab. It does not update inventory or create a live stock movement."
-          confirmLabel="Confirm demo return"
-          onConfirm={confirmReturn}
+          title="Confirm this stock return?"
+          description="This posts the full returned quantity for every line to the inventory ledger."
+          confirmLabel={confirmMutation.isPending ? 'Confirming…' : 'Confirm and post return'}
+          onConfirm={onConfirmReturn}
           onCancel={() => setConfirmId(null)}
         />
       )}

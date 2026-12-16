@@ -103,7 +103,9 @@ class PurchaseRequestItem(AuditedEntity):
 
 class PurchaseRequestApproval(CreatedEntity):
     __tablename__ = "purchase_request_approvals"
-    __table_args__ = (CheckConstraint("decision IN ('Approved', 'Rejected')", name="decision_valid"),)
+    __table_args__ = (
+        CheckConstraint("decision IN ('Approved', 'Rejected')", name="decision_valid"),
+    )
 
     purchase_request_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("purchase_requests.id", ondelete="RESTRICT"),

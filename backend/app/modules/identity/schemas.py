@@ -5,8 +5,16 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
 
 
 class LoginRequest(BaseModel):
-    username: str = Field(min_length=1, max_length=100)
-    password: SecretStr = Field(max_length=256)
+    username: str = Field(min_length=1, max_length=320)
+    password: SecretStr = Field(min_length=1, max_length=256)
+
+    @field_validator("username")
+    @classmethod
+    def reject_blank_username(cls, value: str) -> str:
+        normalized = value.strip()
+        if not normalized:
+            raise ValueError("Enter a username or email address.")
+        return normalized
 
 
 class TokenResponse(BaseModel):

@@ -3,7 +3,7 @@ export type StockTransactionStatus =
   | 'Pending confirmation'
   | 'Confirmed'
 
-export type StockTransactionSource = 'sample' | 'demo'
+export type StockTransactionSource = 'sample' | 'demo' | 'api'
 
 export interface GoodsReceiptLine {
   id: string

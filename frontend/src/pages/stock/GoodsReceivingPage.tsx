@@ -1,26 +1,35 @@
 import { useMemo, useState } from 'react'
 import type { FormEvent } from 'react'
 import { Eye, PackagePlus, Plus, X } from 'lucide-react'
-import { TransactionStatusBadge } from '../../components/transactions/TransactionStatusBadge'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { PageState } from '../../components/ui/PageState'
+import { useAuth } from '../../context/useAuth'
 import { useInventory } from '../../context/useInventory'
-import { useStockTransactions } from '../../context/useStockTransactions'
-import type { GoodsReceipt, GoodsReceiptLine } from '../../data/mockStockTransactions'
+import {
+  getInventoryBinLocations,
+  getInventoryStores,
+} from '../../services/api/inventory'
+import type { InventoryBinLocation } from '../../services/api/inventory'
+import {
+  confirmGoodsReceivedNote,
+  createGoodsReceivedNote,
+  getAllGoodsReceivedNotes,
+} from '../../services/api/goodsReceiving'
+import type { GoodsReceivedNoteRecord } from '../../services/api/goodsReceiving'
+import {
+  getAllOutstandingPurchaseOrders,
+} from '../../services/api/procurement'
+import type { PurchaseOrderItemRecord } from '../../services/api/procurement'
 
-type ReceiptLineDraft = {
-  id: string
-  itemId: string
-  quantityOrdered: string
+interface ReceiptLineDraft {
   quantityReceived: string
-  damagedQuantity: string
-  missingQuantity: string
+  quantityDamaged: string
+  quantityMissing: string
+  binLocationId: string
 }
 
 function today(): string {
-  const date = new Date()
-  const month = String(date.getMonth() + 1).padStart(2, '0')
-  const day = String(date.getDate()).padStart(2, '0')
-  return `${date.getFullYear()}-${month}-${day}`
+  return new Date().toISOString().slice(0, 10)
 }
 
 function formatDate(value: string): string {
@@ -28,25 +37,55 @@ function formatDate(value: string): string {
     day: '2-digit',
     month: 'short',
     year: 'numeric',
-  }).format(new Date(`${value}T00:00:00`))
+  }).format(new Date(`${value.slice(0, 10)}T00:00:00`))
 }
 
-function newLineId(): string {
-  return `receipt-line-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+function formatDateTime(value: string): string {
+  return new Intl.DateTimeFormat('en', {
+    dateStyle: 'medium',
+    timeStyle: 'short',
+  }).format(new Date(value))
 }
 
-function makeLine(itemId: string): ReceiptLineDraft {
-  return {
-    id: newLineId(),
-    itemId,
-    quantityOrdered: '1',
-    quantityReceived: '1',
-    damagedQuantity: '0',
-    missingQuantity: '0',
-  }
+function isNonNegativeQuantity(value: string): boolean {
+  const quantity = Number(value)
+  return Number.isFinite(quantity) && quantity >= 0
 }
 
-function ReceiptDetails({ receipt }: { receipt: GoodsReceipt }) {
+function pendingNote(note: GoodsReceivedNoteRecord): boolean {
+  return note.status === 'Draft' && note.posted_at === null
+}
+
+function statusLabel(note: GoodsReceivedNoteRecord): string {
+  return pendingNote(note) ? 'Pending confirmation' : 'Posted'
+}
+
+function ApiStatusBadge({ note }: { note: GoodsReceivedNoteRecord }) {
+  return (
+    <span
+      className={`transaction-status transaction-status--${pendingNote(note) ? 'pending' : 'confirmed'}`}
+    >
+      {statusLabel(note)}
+    </span>
+  )
+}
+
+function ReceiptDetails({
+  receipt,
+  stores,
+  unitsByItemId,
+  confirming,
+  onConfirm,
+}: {
+  receipt: GoodsReceivedNoteRecord
+  stores: Array<{ id: string; code: string; name: string }>
+  unitsByItemId: Map<string, string>
+  confirming: boolean
+  onConfirm: () => void
+}) {
+  const storeName =
+    stores.find((store) => store.id === receipt.receiving_store_id)?.name ??
+    receipt.receiving_store_id
   return (
     <section className="transaction-panel transaction-details">
       <div className="transaction-panel-heading">
@@ -54,14 +93,18 @@ function ReceiptDetails({ receipt }: { receipt: GoodsReceipt }) {
           <span className="transaction-kicker">GOODS RECEIVED NOTE</span>
           <h2>{receipt.reference}</h2>
         </div>
-        <TransactionStatusBadge status={receipt.status} source={receipt.source} />
+        <ApiStatusBadge note={receipt} />
       </div>
       <dl className="transaction-meta-grid">
-        <div><dt>Supplier</dt><dd>{receipt.supplier}</dd></div>
-        <div><dt>Purchase order</dt><dd>{receipt.purchaseOrderNumber || 'Not provided'}</dd></div>
-        <div><dt>Delivery reference</dt><dd>{receipt.deliveryReference}</dd></div>
-        <div><dt>Date received</dt><dd>{formatDate(receipt.dateReceived)}</dd></div>
-        <div><dt>Receiving officer</dt><dd>{receipt.receivingOfficer}</dd></div>
+        <div><dt>Purchase order</dt><dd>{receipt.purchase_order_number ?? 'Not provided'}</dd></div>
+        <div><dt>Supplier</dt><dd>{receipt.supplier_name}</dd></div>
+        <div><dt>Receiving store</dt><dd>{storeName}</dd></div>
+        <div><dt>Delivery reference</dt><dd>{receipt.delivery_reference ?? 'Not provided'}</dd></div>
+        <div><dt>Date received</dt><dd>{formatDate(receipt.received_at)}</dd></div>
+        <div><dt>Receiving officer</dt><dd>{receipt.received_by_display_name}</dd></div>
+        {receipt.posted_at && (
+          <div><dt>Posted at</dt><dd>{formatDateTime(receipt.posted_at)}</dd></div>
+        )}
       </dl>
       <div className="transaction-table-scroll">
         <table className="transaction-table">
@@ -70,39 +113,43 @@ function ReceiptDetails({ receipt }: { receipt: GoodsReceipt }) {
               <th scope="col">ITEM</th>
               <th scope="col">ORDERED</th>
               <th scope="col">RECEIVED</th>
+              <th scope="col">ACCEPTED</th>
               <th scope="col">DAMAGED</th>
               <th scope="col">MISSING</th>
             </tr>
           </thead>
           <tbody>
-            {receipt.lines.map((line) => (
-              <tr key={line.id}>
-                <td><strong>{line.partNumber}</strong><small>{line.description}</small></td>
-                <td>{line.quantityOrdered} {line.unit}</td>
-                <td>{line.quantityReceived} {line.unit}</td>
-                <td>{line.damagedQuantity} {line.unit}</td>
-                <td>{line.missingQuantity} {line.unit}</td>
-              </tr>
-            ))}
+            {receipt.items.map((line) => {
+              const unit = unitsByItemId.get(line.item_id) ?? ''
+              return (
+                <tr key={line.id}>
+                  <td><strong>{line.part_number}</strong><small>{line.description}</small></td>
+                  <td>{line.quantity_ordered ?? '—'} {unit}</td>
+                  <td>{line.quantity_received} {unit}</td>
+                  <td>{line.quantity_accepted} {unit}</td>
+                  <td>{line.quantity_damaged} {unit}</td>
+                  <td>{line.quantity_missing} {unit}</td>
+                </tr>
+              )
+            })}
           </tbody>
         </table>
       </div>
       {receipt.remarks && (
         <p className="transaction-remarks"><strong>Remarks:</strong> {receipt.remarks}</p>
       )}
-      {receipt.status === 'Confirmed' ? (
-        <div className="transaction-demo-note">
-          This {receipt.source} record is illustrative. It did not change the live stock balance.
-        </div>
-      ) : (
+      {pendingNote(receipt) && (
         <div className="transaction-api-block">
-          <strong>Receipt confirmation is unavailable</strong>
-          <p>
-            The goods-receiving API contract is not configured. This note remains
-            pending and will not increase inventory until a backend confirms it.
-          </p>
-          <button className="inventory-button inventory-button--primary" type="button" disabled>
-            <PackagePlus size={15} /> Confirm receipt (API required)
+          <strong>Stock has not changed</strong>
+          <p>Only accepted quantities are added to stock when this draft GRN is posted.</p>
+          <button
+            className="inventory-button inventory-button--primary"
+            type="button"
+            disabled={confirming}
+            onClick={onConfirm}
+          >
+            <PackagePlus size={15} />
+            {confirming ? 'Posting receipt…' : 'Confirm and post receipt'}
           </button>
         </div>
       )}
@@ -110,107 +157,211 @@ function ReceiptDetails({ receipt }: { receipt: GoodsReceipt }) {
   )
 }
 
+function initialLineDraft(item: PurchaseOrderItemRecord): ReceiptLineDraft {
+  return {
+    quantityReceived: String(Number(item.quantity_outstanding)),
+    quantityDamaged: '0',
+    quantityMissing: '0',
+    binLocationId: '',
+  }
+}
+
 export function GoodsReceivingPage() {
-  const { items } = useInventory()
-  const { goodsReceipts, createGoodsReceipt } = useStockTransactions()
+  const { user } = useAuth()
+  const {
+    items: inventory,
+    isLoading: inventoryLoading,
+    error: inventoryError,
+  } = useInventory()
+  const queryClient = useQueryClient()
   const [selectedId, setSelectedId] = useState<string | null>(null)
-  const [formOpen, setFormOpen] = useState(false)
-  const [supplier, setSupplier] = useState('')
-  const [purchaseOrderNumber, setPurchaseOrderNumber] = useState('')
+  const [selectedOrderId, setSelectedOrderId] = useState('')
+  const [selectedStoreId, setSelectedStoreId] = useState('')
+  const [lineDrafts, setLineDrafts] = useState<Record<string, ReceiptLineDraft>>({})
   const [deliveryReference, setDeliveryReference] = useState('')
   const [dateReceived, setDateReceived] = useState(today)
-  const [receivingOfficer, setReceivingOfficer] = useState('')
   const [remarks, setRemarks] = useState('')
-  const [lines, setLines] = useState<ReceiptLineDraft[]>(() =>
-    items[0] ? [makeLine(items[0].id)] : [],
-  )
-  const [error, setError] = useState('')
+  const [formOpen, setFormOpen] = useState(false)
+  const [formError, setFormError] = useState('')
+  const [actionError, setActionError] = useState('')
   const [notice, setNotice] = useState('')
+  const [confirmingId, setConfirmingId] = useState<string | null>(null)
+  const [submitting, setSubmitting] = useState(false)
 
+  const notesQuery = useQuery({
+    queryKey: ['goods-received-notes'],
+    queryFn: ({ signal }) => getAllGoodsReceivedNotes(signal),
+  })
+  const ordersQuery = useQuery({
+    queryKey: ['purchase-orders', 'outstanding'],
+    queryFn: ({ signal }) => getAllOutstandingPurchaseOrders(signal),
+  })
+  const storesQuery = useQuery({
+    queryKey: ['inventory', 'stores'],
+    queryFn: ({ signal }) => getInventoryStores(false, signal),
+  })
+  const selectedOrder =
+    ordersQuery.data?.find((order) => order.id === selectedOrderId) ??
+    ordersQuery.data?.[0]
+  const stores = storesQuery.data ?? []
+  const receivingStoreId =
+    stores.some((store) => store.id === selectedStoreId)
+      ? selectedStoreId
+      : stores[0]?.id ?? ''
+  const binsQuery = useQuery({
+    queryKey: ['inventory', 'bin-locations', receivingStoreId],
+    queryFn: ({ signal }) =>
+      getInventoryBinLocations(receivingStoreId, false, signal),
+    enabled: Boolean(receivingStoreId),
+  })
+  const receiptLines = (selectedOrder?.items ?? []).filter(
+    (line) => line.item_id !== null && Number(line.quantity_outstanding) > 0,
+  )
   const selectedReceipt = useMemo(
     () =>
-      goodsReceipts.find((receipt) => receipt.id === selectedId) ??
-      goodsReceipts[0],
-    [goodsReceipts, selectedId],
+      notesQuery.data?.find((receipt) => receipt.id === selectedId) ??
+      notesQuery.data?.[0],
+    [notesQuery.data, selectedId],
   )
-  const pendingCount = goodsReceipts.filter(
-    (receipt) => receipt.status === 'Pending confirmation',
-  ).length
-  const confirmedCount = goodsReceipts.filter(
-    (receipt) => receipt.status === 'Confirmed',
-  ).length
+  const pendingCount = (notesQuery.data ?? []).filter(pendingNote).length
+  const postedCount = (notesQuery.data ?? []).filter((note) => !pendingNote(note)).length
+  const unitsByItemId = useMemo(
+    () => new Map(inventory.map((item) => [item.id, item.unit])),
+    [inventory],
+  )
+
+  const getLineDraft = (line: PurchaseOrderItemRecord) =>
+    lineDrafts[line.id] ?? initialLineDraft(line)
 
   const updateLine = (
-    id: string,
-    field: keyof Omit<ReceiptLineDraft, 'id'>,
+    lineId: string,
+    field: keyof ReceiptLineDraft,
     value: string,
   ) => {
-    setLines((current) =>
-      current.map((line) => line.id === id ? { ...line, [field]: value } : line),
-    )
+    const orderLine = selectedOrder?.items.find((line) => line.id === lineId)
+    if (!orderLine) return
+    setLineDrafts((current) => ({
+      ...current,
+      [lineId]: { ...getLineDraft(orderLine), [field]: value },
+    }))
   }
 
   const resetForm = () => {
-    setSupplier('')
-    setPurchaseOrderNumber('')
+    setLineDrafts({})
     setDeliveryReference('')
     setDateReceived(today())
-    setReceivingOfficer('')
     setRemarks('')
-    setLines(items[0] ? [makeLine(items[0].id)] : [])
-    setError('')
+    setFormError('')
+    setActionError('')
   }
 
-  const saveReceipt = (event: FormEvent<HTMLFormElement>) => {
+  const saveReceipt = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
-    if (!supplier.trim()) return setError('Enter the supplier name.')
-    if (!deliveryReference.trim()) return setError('Enter the delivery reference.')
-    if (!dateReceived) return setError('Select the date received.')
-    if (!receivingOfficer.trim()) return setError('Enter the receiving officer.')
-    if (lines.length === 0) return setError('Add at least one receipt line.')
+    if (!selectedOrder) return setFormError('Select an outstanding purchase order.')
+    if (!receivingStoreId) return setFormError('Select a receiving store.')
+    if (!deliveryReference.trim()) return setFormError('Enter the delivery reference.')
+    if (!dateReceived) return setFormError('Select the date received.')
+    if (receiptLines.length === 0) {
+      return setFormError('This purchase order has no outstanding stock-item lines.')
+    }
 
-    const receiptLines: GoodsReceiptLine[] = []
-    for (const line of lines) {
-      const item = items.find((record) => record.id === line.itemId)
-      if (!item) return setError('Select a valid inventory item for every line.')
-      const quantities = [
-        line.quantityOrdered,
-        line.quantityReceived,
-        line.damagedQuantity,
-        line.missingQuantity,
-      ].map(Number)
-      if (quantities.some((quantity) => !Number.isSafeInteger(quantity) || quantity < 0)) {
-        return setError('Receipt quantities must be non-negative whole numbers.')
+    const items = []
+    for (const line of receiptLines) {
+      const draft = getLineDraft(line)
+      if (
+        !isNonNegativeQuantity(draft.quantityReceived) ||
+        !isNonNegativeQuantity(draft.quantityDamaged) ||
+        !isNonNegativeQuantity(draft.quantityMissing)
+      ) {
+        return setFormError('Received, damaged, and missing quantities must be non-negative numbers.')
       }
-      if (quantities[2] > quantities[1]) {
-        return setError(`Damaged quantity cannot exceed received quantity for ${item.partNumber}.`)
+      const received = Number(draft.quantityReceived)
+      const damaged = Number(draft.quantityDamaged)
+      const missing = Number(draft.quantityMissing)
+      if (damaged > received) {
+        return setFormError(`Damaged quantity cannot exceed received quantity for ${line.description}.`)
       }
-      receiptLines.push({
-        id: line.id,
-        itemId: item.id,
-        partNumber: item.partNumber,
-        description: item.description,
-        unit: item.unit,
-        quantityOrdered: quantities[0],
-        quantityReceived: quantities[1],
-        damagedQuantity: quantities[2],
-        missingQuantity: quantities[3],
+      if (received + missing > Number(line.quantity_outstanding)) {
+        return setFormError(
+          `Received and missing quantities cannot exceed the outstanding ${line.quantity_outstanding} for ${line.description}.`,
+        )
+      }
+      items.push({
+        purchase_order_item_id: line.id,
+        quantity_received: received,
+        quantity_damaged: damaged,
+        quantity_missing: missing,
+        bin_location_id: draft.binLocationId || null,
+        description: line.description,
+        remarks: remarks.trim() || undefined,
       })
     }
 
-    const receipt = createGoodsReceipt({
-      supplier: supplier.trim(),
-      purchaseOrderNumber: purchaseOrderNumber.trim(),
-      deliveryReference: deliveryReference.trim(),
-      dateReceived,
-      receivingOfficer: receivingOfficer.trim(),
-      remarks: remarks.trim(),
-      lines: receiptLines,
-    })
-    setSelectedId(receipt.id)
-    setFormOpen(false)
-    resetForm()
-    setNotice(`${receipt.reference} saved as pending confirmation. No stock was changed.`)
+    setSubmitting(true)
+    setFormError('')
+    try {
+      const receipt = await createGoodsReceivedNote({
+        supplier_id: selectedOrder.supplier_id,
+        purchase_order_id: selectedOrder.id,
+        receiving_store_id: receivingStoreId,
+        delivery_reference: deliveryReference.trim(),
+        received_at: new Date(`${dateReceived}T00:00:00Z`).toISOString(),
+        items,
+        remarks: remarks.trim() || null,
+      })
+      await queryClient.invalidateQueries({ queryKey: ['goods-received-notes'] })
+      setSelectedId(receipt.id)
+      setFormOpen(false)
+      resetForm()
+      setNotice(`${receipt.reference} saved as a draft. Stock has not changed.`)
+    } catch (error) {
+      setFormError(error instanceof Error ? error.message : 'The GRN could not be saved.')
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  const postReceipt = async (receiptId: string) => {
+    setConfirmingId(receiptId)
+    setActionError('')
+    try {
+      const receipt = await confirmGoodsReceivedNote(receiptId)
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['goods-received-notes'] }),
+        queryClient.invalidateQueries({ queryKey: ['inventory'] }),
+        queryClient.invalidateQueries({ queryKey: ['purchase-orders', 'outstanding'] }),
+      ])
+      setNotice(`${receipt.reference} posted. Accepted quantities are now in stock.`)
+    } catch (error) {
+      setActionError(error instanceof Error ? error.message : 'The GRN could not be posted.')
+    } finally {
+      setConfirmingId(null)
+    }
+  }
+
+  const loadError =
+    notesQuery.error ??
+    ordersQuery.error ??
+    storesQuery.error ??
+    binsQuery.error ??
+    inventoryError
+  if (
+    inventoryLoading ||
+    notesQuery.isPending ||
+    ordersQuery.isPending ||
+    storesQuery.isPending ||
+    (Boolean(receivingStoreId) && binsQuery.isPending)
+  ) {
+    return <PageState kind="loading" title="Loading goods receiving" />
+  }
+  if (loadError) {
+    return (
+      <PageState
+        kind="error"
+        title="Goods receiving data could not be loaded"
+        description={loadError.message}
+      />
+    )
   }
 
   return (
@@ -219,28 +370,22 @@ export function GoodsReceivingPage() {
         <div>
           <div className="eyebrow">INVENTORY</div>
           <h1>Goods receiving</h1>
-          <p>Prepare Goods Received Notes and review receiving history.</p>
+          <p>Receive outstanding purchase order quantities and post accepted stock.</p>
         </div>
-        <span className="workflow-demo-label">DEMO DATA ONLY</span>
       </div>
-      <PageState
-        kind="error"
-        title="Backend receipt confirmation is not configured"
-        description="GRNs can be prepared for review, but receipts stay pending and stock is not increased until the backend API contract is connected."
-      />
       {notice && <div className="workflow-notice" role="status">{notice}</div>}
-      {error && <div className="workflow-error" role="alert">{error}</div>}
+      {actionError && <div className="workflow-error" role="alert">{actionError}</div>}
 
       <div className="workflow-metric-grid workflow-metric-grid--two">
         <div className="workflow-metric-card">
-          <span className="workflow-metric-card__label">Awaiting API confirmation</span>
+          <span className="workflow-metric-card__label">Awaiting confirmation</span>
           <strong>{pendingCount}</strong>
-          <small>Pending notes do not affect stock</small>
+          <small>Draft GRNs do not affect stock</small>
         </div>
         <div className="workflow-metric-card">
-          <span className="workflow-metric-card__label">Sample receiving history</span>
-          <strong>{confirmedCount}</strong>
-          <small>Historical examples only</small>
+          <span className="workflow-metric-card__label">Posted GRNs</span>
+          <strong>{postedCount}</strong>
+          <small>Accepted quantities added to stock</small>
         </div>
       </div>
 
@@ -251,104 +396,151 @@ export function GoodsReceivingPage() {
               <span className="transaction-kicker">NEW RECEIPT</span>
               <h2>Create Goods Received Note</h2>
             </div>
-            <button className="icon-button" type="button" aria-label="Close GRN form" onClick={() => setFormOpen(false)}>
+            <button
+              className="icon-button"
+              type="button"
+              aria-label="Close GRN form"
+              onClick={() => setFormOpen(false)}
+            >
               <X size={17} />
             </button>
           </div>
-          <form onSubmit={saveReceipt} noValidate>
+          <form onSubmit={(event) => void saveReceipt(event)} noValidate>
             <div className="transaction-form-grid">
               <label className="workflow-field">
-                <span>Supplier <b>*</b></span>
-                <input value={supplier} onChange={(event) => setSupplier(event.target.value)} />
+                <span>Outstanding purchase order <b>*</b></span>
+                <select
+                  value={selectedOrder?.id ?? ''}
+                  onChange={(event) => {
+                    setSelectedOrderId(event.target.value)
+                    setLineDrafts({})
+                  }}
+                  required
+                >
+                  <option value="">Select a purchase order</option>
+                  {(ordersQuery.data ?? []).map((order) => (
+                    <option key={order.id} value={order.id}>
+                      {order.reference} — {order.supplier_name}
+                    </option>
+                  ))}
+                </select>
               </label>
               <label className="workflow-field">
-                <span>Purchase order number</span>
-                <input value={purchaseOrderNumber} onChange={(event) => setPurchaseOrderNumber(event.target.value)} />
+                <span>Supplier</span>
+                <input value={selectedOrder?.supplier_name ?? ''} readOnly />
+              </label>
+              <label className="workflow-field">
+                <span>Receiving store <b>*</b></span>
+                <select
+                  value={receivingStoreId}
+                  onChange={(event) => {
+                    setSelectedStoreId(event.target.value)
+                    setLineDrafts({})
+                  }}
+                  required
+                >
+                  <option value="">Select a store</option>
+                  {stores.map((store) => (
+                    <option key={store.id} value={store.id}>{store.name}</option>
+                  ))}
+                </select>
               </label>
               <label className="workflow-field">
                 <span>Delivery reference <b>*</b></span>
-                <input value={deliveryReference} onChange={(event) => setDeliveryReference(event.target.value)} />
+                <input
+                  value={deliveryReference}
+                  onChange={(event) => setDeliveryReference(event.target.value)}
+                  maxLength={150}
+                  required
+                />
               </label>
               <label className="workflow-field">
                 <span>Date received <b>*</b></span>
-                <input type="date" value={dateReceived} onChange={(event) => setDateReceived(event.target.value)} />
+                <input
+                  type="date"
+                  value={dateReceived}
+                  onChange={(event) => setDateReceived(event.target.value)}
+                  required
+                />
               </label>
               <label className="workflow-field">
-                <span>Receiving officer <b>*</b></span>
-                <input value={receivingOfficer} onChange={(event) => setReceivingOfficer(event.target.value)} />
+                <span>Receiving officer</span>
+                <input value={user?.display_name ?? ''} readOnly />
               </label>
             </div>
+
             <div className="transaction-lines-heading">
-              <h3>Receipt lines <span>{lines.length} item{lines.length === 1 ? '' : 's'}</span></h3>
-              <button
-                className="inventory-button inventory-button--secondary"
-                type="button"
-                onClick={() => items[0] && setLines((current) => [...current, makeLine(items[0].id)])}
-              >
-                <Plus size={14} /> Add item
-              </button>
+              <h3>Purchase order lines <span>{receiptLines.length} outstanding</span></h3>
             </div>
+            {selectedOrder?.items.some((line) => line.item_id === null) && (
+              <p className="inventory-field__help">
+                This order includes non-stock lines; those lines are not included in the inventory GRN.
+              </p>
+            )}
             <div className="transaction-table-scroll">
               <table className="transaction-table transaction-edit-table">
                 <thead>
                   <tr>
                     <th scope="col">ITEM</th>
                     <th scope="col">ORDERED</th>
+                    <th scope="col">OUTSTANDING</th>
                     <th scope="col">RECEIVED</th>
                     <th scope="col">DAMAGED</th>
                     <th scope="col">MISSING</th>
-                    <th scope="col"><span className="sr-only">Remove line</span></th>
+                    <th scope="col">BIN</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {lines.map((line) => (
-                    <tr key={line.id}>
-                      <td>
-                        <label className="sr-only" htmlFor={`${line.id}-item`}>Item</label>
-                        <select
-                          id={`${line.id}-item`}
-                          value={line.itemId}
-                          onChange={(event) => updateLine(line.id, 'itemId', event.target.value)}
-                        >
-                          {items.map((item) => (
-                            <option key={item.id} value={item.id}>
-                              {item.partNumber} — {item.description}
-                            </option>
-                          ))}
-                        </select>
-                      </td>
-                      {([
-                        ['quantityOrdered', 'Quantity ordered'],
-                        ['quantityReceived', 'Quantity received'],
-                        ['damagedQuantity', 'Damaged quantity'],
-                        ['missingQuantity', 'Missing quantity'],
-                      ] as const).map(([field, label]) => (
-                        <td key={field}>
-                          <label className="sr-only" htmlFor={`${line.id}-${field}`}>{label}</label>
-                          <input
-                            id={`${line.id}-${field}`}
-                            type="number"
-                            min="0"
-                            step="1"
-                            inputMode="numeric"
-                            value={line[field]}
-                            onChange={(event) => updateLine(line.id, field, event.target.value)}
-                          />
+                  {receiptLines.map((line) => {
+                    const draft = getLineDraft(line)
+                    const unit = inventory.find((item) => item.id === line.item_id)?.unit ?? ''
+                    return (
+                      <tr key={line.id}>
+                        <td>
+                          <strong>{inventory.find((item) => item.id === line.item_id)?.partNumber ?? line.description}</strong>
+                          <small>{line.description}</small>
                         </td>
-                      ))}
-                      <td>
-                        <button
-                          className="icon-button"
-                          type="button"
-                          aria-label="Remove receipt item"
-                          disabled={lines.length === 1}
-                          onClick={() => setLines((current) => current.filter((entry) => entry.id !== line.id))}
-                        >
-                          <X size={15} />
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
+                        <td>{line.quantity_ordered} {unit}</td>
+                        <td>{line.quantity_outstanding} {unit}</td>
+                        {([
+                          ['quantityReceived', 'Quantity received'],
+                          ['quantityDamaged', 'Damaged quantity'],
+                          ['quantityMissing', 'Missing quantity'],
+                        ] as const).map(([field, label]) => (
+                          <td key={field}>
+                            <label className="sr-only" htmlFor={`${line.id}-${field}`}>{label}</label>
+                            <input
+                              id={`${line.id}-${field}`}
+                              type="number"
+                              min="0"
+                              step="0.000001"
+                              inputMode="decimal"
+                              value={draft[field]}
+                              onChange={(event) => updateLine(line.id, field, event.target.value)}
+                            />
+                          </td>
+                        ))}
+                        <td>
+                          <label className="sr-only" htmlFor={`${line.id}-bin`}>Bin location</label>
+                          <select
+                            id={`${line.id}-bin`}
+                            value={draft.binLocationId}
+                            onChange={(event) => updateLine(line.id, 'binLocationId', event.target.value)}
+                          >
+                            <option value="">No bin</option>
+                            {(binsQuery.data ?? []).map((bin: InventoryBinLocation) => (
+                              <option key={bin.id} value={bin.id}>
+                                {bin.code}{bin.name ? ` — ${bin.name}` : ''}
+                              </option>
+                            ))}
+                          </select>
+                        </td>
+                      </tr>
+                    )
+                  })}
+                  {receiptLines.length === 0 && (
+                    <tr><td className="requisition-table__empty" colSpan={7}>Select a purchase order with outstanding stock lines.</td></tr>
+                  )}
                 </tbody>
               </table>
             </div>
@@ -356,14 +548,23 @@ export function GoodsReceivingPage() {
               <span>Remarks</span>
               <textarea rows={2} value={remarks} onChange={(event) => setRemarks(event.target.value)} />
             </label>
+            {formError && <div className="workflow-error" role="alert">{formError}</div>}
             <div className="transaction-form-footer">
-              <p>Saving creates a demo GRN in <strong>Pending confirmation</strong>. It will not increase stock.</p>
+              <p>Saving creates a draft GRN. Stock changes only after you confirm and post it.</p>
               <div>
-                <button className="inventory-button inventory-button--secondary" type="button" onClick={() => { setFormOpen(false); setError('') }}>
+                <button
+                  className="inventory-button inventory-button--secondary"
+                  type="button"
+                  onClick={() => { setFormOpen(false); setFormError('') }}
+                >
                   Cancel
                 </button>
-                <button className="inventory-button inventory-button--primary" type="submit">
-                  Save pending GRN
+                <button
+                  className="inventory-button inventory-button--primary"
+                  type="submit"
+                  disabled={submitting}
+                >
+                  <PackagePlus size={15} /> {submitting ? 'Saving…' : 'Save draft GRN'}
                 </button>
               </div>
             </div>
@@ -377,23 +578,28 @@ export function GoodsReceivingPage() {
             <div>
               <span className="transaction-kicker">RECEIVING HISTORY</span>
               <h2>Goods Received Notes</h2>
-              <p>{goodsReceipts.length} records · sample and current-tab demo data</p>
+              <p>{notesQuery.data?.length ?? 0} backend records</p>
             </div>
             <button
               className="inventory-button inventory-button--primary"
               type="button"
-              onClick={() => { resetForm(); setFormOpen(true); setNotice('') }}
+              disabled={(ordersQuery.data ?? []).length === 0}
+              onClick={() => {
+                resetForm()
+                setFormOpen(true)
+                setNotice('')
+              }}
             >
               <Plus size={15} /> New GRN
             </button>
           </div>
-          {goodsReceipts.length ? (
+          {(notesQuery.data ?? []).length > 0 ? (
             <div className="transaction-table-scroll">
               <table className="transaction-table transaction-register-table">
                 <thead>
                   <tr>
                     <th scope="col">GRN</th>
-                    <th scope="col">SUPPLIER</th>
+                    <th scope="col">PURCHASE ORDER</th>
                     <th scope="col">DATE</th>
                     <th scope="col">ITEMS</th>
                     <th scope="col">STATUS</th>
@@ -401,15 +607,19 @@ export function GoodsReceivingPage() {
                   </tr>
                 </thead>
                 <tbody>
-                  {goodsReceipts.map((receipt) => (
+                  {(notesQuery.data ?? []).map((receipt) => (
                     <tr key={receipt.id}>
                       <td><strong>{receipt.reference}</strong></td>
-                      <td>{receipt.supplier}</td>
-                      <td>{formatDate(receipt.dateReceived)}</td>
-                      <td>{receipt.lines.length}</td>
-                      <td><TransactionStatusBadge status={receipt.status} source={receipt.source} /></td>
+                      <td>{receipt.purchase_order_number ?? '—'}</td>
+                      <td>{formatDate(receipt.received_at)}</td>
+                      <td>{receipt.items.length}</td>
+                      <td><ApiStatusBadge note={receipt} /></td>
                       <td>
-                        <button className="workflow-table-action" type="button" onClick={() => setSelectedId(receipt.id)}>
+                        <button
+                          className="workflow-table-action"
+                          type="button"
+                          onClick={() => setSelectedId(receipt.id)}
+                        >
                           <Eye size={14} /> View
                         </button>
                       </td>
@@ -419,14 +629,24 @@ export function GoodsReceivingPage() {
               </table>
             </div>
           ) : (
-            <PageState kind="empty" title="No GRNs yet" description="Create a goods received note to begin receiving history." />
+            <PageState
+              kind="empty"
+              title="No GRNs yet"
+              description="Create a goods received note from an outstanding purchase order."
+            />
           )}
         </section>
         {selectedReceipt ? (
-          <ReceiptDetails receipt={selectedReceipt} />
+          <ReceiptDetails
+            receipt={selectedReceipt}
+            stores={stores}
+            unitsByItemId={unitsByItemId}
+            confirming={confirmingId === selectedReceipt.id}
+            onConfirm={() => void postReceipt(selectedReceipt.id)}
+          />
         ) : (
           <section className="transaction-panel">
-            <PageState kind="empty" title="Select a GRN" description="Choose a note from receiving history to view its details." />
+            <PageState kind="empty" title="Select a GRN" description="Choose a backend note from receiving history to view its details." />
           </section>
         )}
       </div>

@@ -1,12 +1,16 @@
-import { useCallback, useMemo, useState } from 'react'
-import { Check, PackageCheck, Search } from 'lucide-react'
+import { useMemo, useState } from 'react'
+import { PackageCheck, Search } from 'lucide-react'
+import { useQuery } from '@tanstack/react-query'
 import { ConfirmationDialog } from '../../components/inventory/ConfirmationDialog'
 import { RequisitionStatusBadge } from '../../components/requisitions/RequisitionStatusBadge'
 import { RequisitionTimeline } from '../../components/requisitions/RequisitionTimeline'
 import { PageState } from '../../components/ui/PageState'
 import { useInventory } from '../../context/useInventory'
 import { useRequisitions } from '../../context/useRequisitions'
+import type { InventoryLocation } from '../../data/mockInventory'
 import type { Requisition } from '../../data/mockRequisitions'
+import { getAllStockIssues } from '../../services/api/requisitions'
+import type { IssueLineInput } from '../../context/RequisitionContextValue'
 
 function formatDate(value: string): string {
   return new Intl.DateTimeFormat('en', {
@@ -16,21 +20,97 @@ function formatDate(value: string): string {
   }).format(new Date(value))
 }
 
+function formatDateTime(value: string): string {
+  return new Intl.DateTimeFormat('en', {
+    dateStyle: 'medium',
+    timeStyle: 'short',
+  }).format(new Date(value))
+}
+
+function locationKey(location: InventoryLocation): string {
+  return `${location.storeId}:${location.binLocationId ?? 'no-bin'}`
+}
+
+function locationsForItem(item?: { locations?: InventoryLocation[] }): InventoryLocation[] {
+  return item?.locations?.filter((location) => location.quantity > 0) ?? []
+}
+
+function buildIssueLines(
+  requisition: Requisition,
+  inventoryById: Map<string, ReturnType<typeof useInventory>['items'][number]>,
+  actualQuantities: Record<string, string>,
+  locationSelections: Record<string, string>,
+): { issues: IssueLineInput[]; error?: string } {
+  const issues: IssueLineInput[] = []
+  for (const line of requisition.lines) {
+    const raw = actualQuantities[line.id] ?? ''
+    const quantity = raw === '' ? 0 : Number(raw)
+    if (!Number.isFinite(quantity) || quantity < 0) {
+      return { issues: [], error: `Enter a valid issue quantity for ${line.partNumber}.` }
+    }
+
+    const remaining = line.requestedQuantity - line.issuedQuantity
+    if (quantity > remaining) {
+      return {
+        issues: [],
+        error: `Quantity for ${line.partNumber} cannot exceed the remaining ${remaining} requested.`,
+      }
+    }
+    if (quantity === 0) continue
+
+    const item = inventoryById.get(line.itemId)
+    const locations = locationsForItem(item)
+    const selectedKey =
+      locationSelections[line.id] ?? (locations[0] ? locationKey(locations[0]) : '')
+    const selectedLocation = locations.find(
+      (location) => locationKey(location) === selectedKey,
+    )
+    if (!selectedLocation) {
+      return {
+        issues: [],
+        error: `Select a store and bin with available stock for ${line.partNumber}.`,
+      }
+    }
+    if (quantity > selectedLocation.quantity) {
+      return {
+        issues: [],
+        error: `Only ${selectedLocation.quantity} ${line.unit} are available at the selected location for ${line.partNumber}.`,
+      }
+    }
+    issues.push({
+      lineId: line.id,
+      quantity,
+      storeId: selectedLocation.storeId,
+      binLocationId: selectedLocation.binLocationId,
+    })
+  }
+  if (issues.length === 0) {
+    return { issues, error: 'Enter at least one positive actual quantity to issue.' }
+  }
+  return { issues }
+}
+
 function IssuingDetails({
   requisition,
+  inventoryById,
   actualQuantities,
+  locationSelections,
+  pendingIssue,
   onQuantityChange,
+  onLocationChange,
   remarks,
   onRemarksChange,
 }: {
   requisition: Requisition
+  inventoryById: Map<string, ReturnType<typeof useInventory>['items'][number]>
   actualQuantities: Record<string, string>
+  locationSelections: Record<string, string>
+  pendingIssue: boolean
   onQuantityChange: (lineId: string, value: string) => void
+  onLocationChange: (lineId: string, value: string) => void
   remarks: string
   onRemarksChange: (value: string) => void
 }) {
-  const { items: inventory } = useInventory()
-
   return (
     <section className="issuing-details panel">
       <div className="requisition-panel-heading">
@@ -46,32 +126,65 @@ function IssuingDetails({
         <table className="requisition-table issuing-lines-table">
           <thead>
             <tr>
-              <th scope="col">ITEM / STORE</th>
+              <th scope="col">ITEM</th>
               <th scope="col">REQUESTED</th>
-              <th scope="col">ALREADY ISSUED</th>
+              <th scope="col">ISSUED</th>
+              <th scope="col">ISSUE FROM</th>
               <th scope="col">AVAILABLE</th>
               <th scope="col">ISSUE NOW</th>
             </tr>
           </thead>
           <tbody>
             {requisition.lines.map((line) => {
-              const item = inventory.find((record) => record.id === line.itemId)
+              const item = inventoryById.get(line.itemId)
               const remaining = line.requestedQuantity - line.issuedQuantity
-              const available = item?.currentQuantity ?? 0
+              const locations = locationsForItem(item)
+              const selectedKey =
+                locationSelections[line.id] ??
+                (locations[0] ? locationKey(locations[0]) : '')
+              const selectedLocation = locations.find(
+                (location) => locationKey(location) === selectedKey,
+              )
+              const available = selectedLocation?.quantity ?? 0
               const maximum = Math.min(remaining, available)
               return (
                 <tr key={line.id}>
                   <td>
                     <strong>{line.partNumber}</strong>
-                    <small>{line.description} · {item?.store ?? 'Store unavailable'}</small>
+                    <small>{line.description}</small>
                   </td>
                   <td>{line.requestedQuantity} {line.unit}</td>
                   <td>{line.issuedQuantity} {line.unit}</td>
                   <td>
+                    <label className="sr-only" htmlFor={`${line.id}-location`}>
+                      Store and bin for {line.partNumber}
+                    </label>
+                    <select
+                      id={`${line.id}-location`}
+                      value={selectedKey}
+                      disabled={pendingIssue || locations.length === 0}
+                      onChange={(event) => onLocationChange(line.id, event.target.value)}
+                    >
+                      {locations.length === 0 ? (
+                        <option value="">No available stock location</option>
+                      ) : (
+                        locations.map((location) => (
+                          <option key={locationKey(location)} value={locationKey(location)}>
+                            {location.storeName}
+                            {location.binLocationCode
+                              ? ` / ${location.binLocationCode}`
+                              : ' / No bin'}
+                            {' — '}{location.quantity} {line.unit}
+                          </option>
+                        ))
+                      )}
+                    </select>
+                  </td>
+                  <td>
                     <strong className={available < remaining ? 'issuing-availability--warning' : ''}>
-                      {available.toLocaleString()} {item?.unit ?? line.unit}
+                      {available.toLocaleString()} {line.unit}
                     </strong>
-                    <small>{maximum} can be issued against this request now</small>
+                    <small>{maximum} can be issued at this location</small>
                   </td>
                   <td>
                     <label className="issuing-quantity-field">
@@ -80,9 +193,10 @@ function IssuingDetails({
                         type="number"
                         min="0"
                         max={maximum}
-                        step="1"
-                        inputMode="numeric"
+                        step="0.000001"
+                        inputMode="decimal"
                         value={actualQuantities[line.id] ?? ''}
+                        disabled={pendingIssue}
                         onChange={(event) => onQuantityChange(line.id, event.target.value)}
                         aria-label={`Actual quantity issued for ${line.partNumber}`}
                       />
@@ -100,18 +214,21 @@ function IssuingDetails({
         <textarea
           rows={2}
           value={remarks}
+          disabled={pendingIssue}
           onChange={(event) => onRemarksChange(event.target.value)}
           placeholder="Record any issue notes or partial-issue details."
         />
       </label>
       <div className="issuing-stock-rule">
         <PackageCheck size={17} aria-hidden="true" />
-        <p>Stock will be deducted only after you confirm physical issuing, using the actual quantities entered above.</p>
+        <p>Stock is deducted by the backend only when Stores confirms physical issuing, using the actual quantities entered above.</p>
       </div>
-      <div className="issuing-history">
-        <h3>Workflow timeline</h3>
-        <RequisitionTimeline events={requisition.timeline} />
-      </div>
+      {requisition.timeline.length > 1 && (
+        <div className="approval-timeline">
+          <h3>Approval and workflow timeline</h3>
+          <RequisitionTimeline events={requisition.timeline} />
+        </div>
+      )}
     </section>
   )
 }
@@ -119,19 +236,31 @@ function IssuingDetails({
 export function StockIssuingPage() {
   const {
     requisitions,
+    isLoading: requisitionsLoading,
+    error: requisitionsError,
     confirmIssue,
-    completeRequisition,
   } = useRequisitions()
-  const { items: inventory } = useInventory()
+  const [issueConfirming, setIssueConfirming] = useState(false)
+  const {
+    items: inventory,
+    isLoading: inventoryLoading,
+    error: inventoryError,
+  } = useInventory()
   const [selectedRequestId, setSelectedRequestId] = useState<string | null>(null)
   const [actualQuantities, setActualQuantities] =
+    useState<Record<string, string>>({})
+  const [locationSelections, setLocationSelections] =
     useState<Record<string, string>>({})
   const [remarks, setRemarks] = useState('')
   const [search, setSearch] = useState('')
   const [issueDialogOpen, setIssueDialogOpen] = useState(false)
-  const [completeId, setCompleteId] = useState<string | null>(null)
+  const [pendingIssueId, setPendingIssueId] = useState<string | null>(null)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
+  const inventoryById = useMemo(
+    () => new Map(inventory.map((item) => [item.id, item])),
+    [inventory],
+  )
 
   const issuableRequests = useMemo(() => {
     const query = search.trim().toLocaleLowerCase()
@@ -149,8 +278,13 @@ export function StockIssuingPage() {
   const selectedRequest =
     issuableRequests.find((request) => request.id === selectedRequestId) ??
     issuableRequests[0]
-  const issuedRequests = requisitions.filter(
-    (request) => request.status === 'Issued',
+  const issueHistoryQuery = useQuery({
+    queryKey: ['stock-issues', selectedRequest?.id],
+    queryFn: ({ signal }) => getAllStockIssues(selectedRequest!.id, signal),
+    enabled: Boolean(selectedRequest),
+  })
+  const issueHistory = (issueHistoryQuery.data ?? []).filter(
+    (issue) => issue.posted_at !== null,
   )
   const approvedCount = requisitions.filter(
     (request) => request.status === 'Approved',
@@ -162,88 +296,87 @@ export function StockIssuingPage() {
   const chooseRequest = (id: string) => {
     setSelectedRequestId(id)
     setActualQuantities({})
+    setLocationSelections({})
+    setPendingIssueId(null)
     setRemarks('')
     setError('')
+    setNotice('')
   }
-
-  const closeIssueDialog = useCallback(() => setIssueDialogOpen(false), [])
-  const cancelCompleteDialog = useCallback(() => setCompleteId(null), [])
 
   const prepareIssue = () => {
     if (!selectedRequest) return
-
-    let total = 0
-    for (const line of selectedRequest.lines) {
-      const rawQuantity = actualQuantities[line.id] ?? ''
-      const quantity = rawQuantity === '' ? 0 : Number(rawQuantity)
-      if (!Number.isSafeInteger(quantity) || quantity < 0) {
-        setError(`Enter a whole-number issue quantity for ${line.partNumber}.`)
-        return
-      }
-
-      const item = inventory.find((record) => record.id === line.itemId)
-      const remaining = line.requestedQuantity - line.issuedQuantity
-      if (quantity > remaining) {
-        setError(`Quantity for ${line.partNumber} cannot exceed the remaining ${remaining} requested.`)
-        return
-      }
-      if (quantity > (item?.currentQuantity ?? 0)) {
-        setError(`Quantity for ${line.partNumber} cannot exceed available stock.`)
-        return
-      }
-      total += quantity
-    }
-
-    if (total <= 0) {
-      setError('Enter at least one positive actual quantity to issue.')
+    const result = buildIssueLines(
+      selectedRequest,
+      inventoryById,
+      actualQuantities,
+      locationSelections,
+    )
+    if (result.error) {
+      setError(result.error)
       return
     }
-
     setError('')
     setIssueDialogOpen(true)
   }
 
-  const confirmPhysicalIssue = () => {
-    if (!selectedRequest) return
-    const result = confirmIssue(
-      selectedRequest.id,
-      selectedRequest.lines.map((line) => ({
-        lineId: line.id,
-        quantity: Number(actualQuantities[line.id] || 0),
-      })),
-      remarks,
+  const confirmPhysicalIssue = async () => {
+    if (!selectedRequest || issueConfirming) return
+    const prepared = buildIssueLines(
+      selectedRequest,
+      inventoryById,
+      actualQuantities,
+      locationSelections,
     )
-    if (!result.ok) {
-      setError(result.error)
-      setNotice('')
+    if (!pendingIssueId && prepared.error) {
+      setError(prepared.error)
       setIssueDialogOpen(false)
       return
     }
 
-    setNotice(`${selectedRequest.reference} issue confirmed. Inventory was reduced by the actual quantities entered.`)
-    setError('')
-    setIssueDialogOpen(false)
-    setActualQuantities({})
-    setRemarks('')
+    setIssueConfirming(true)
+    try {
+      const result = await confirmIssue(
+        selectedRequest.id,
+        prepared.issues,
+        remarks,
+        pendingIssueId ?? undefined,
+      )
+      if (!result.ok) {
+        setError(result.error)
+        setNotice('')
+        setPendingIssueId(result.pendingIssueId ?? null)
+        setIssueDialogOpen(false)
+        return
+      }
+
+      const issue = result.issue
+      setNotice(
+        `${issue?.reference ?? selectedRequest.reference} posted by ${issue?.issued_by_display_name ?? 'Stores'} at ${issue ? formatDateTime(issue.issued_at) : 'now'}.`,
+      )
+      setError('')
+      setIssueDialogOpen(false)
+      setPendingIssueId(null)
+      setActualQuantities({})
+      setLocationSelections({})
+      setRemarks('')
+    } finally {
+      setIssueConfirming(false)
+    }
   }
 
-  const confirmComplete = useCallback(() => {
-    if (!completeId) return
-    const request = requisitions.find((record) => record.id === completeId)
-    const result = completeRequisition(completeId)
-    if (!result.ok) {
-      setError(result.error)
-      setNotice('')
-      return
-    }
-    setNotice(`${request?.reference ?? 'Requisition'} marked completed.`)
-    setCompleteId(null)
-    setError('')
-  }, [completeId, completeRequisition, requisitions])
-
-  const pendingCompletion = requisitions.find(
-    (request) => request.id === completeId,
-  )
+  if (requisitionsLoading || inventoryLoading) {
+    return <PageState kind="loading" title="Loading stock issuing queue" />
+  }
+  if (requisitionsError || inventoryError) {
+    const loadError = requisitionsError ?? inventoryError
+    return (
+      <PageState
+        kind="error"
+        title="Stock issuing data could not be loaded"
+        description={loadError?.message ?? 'The stock issue request failed.'}
+      />
+    )
+  }
 
   return (
     <div className="page workflow-page stock-issuing-page">
@@ -253,12 +386,11 @@ export function StockIssuingPage() {
           <h1>Stock issuing</h1>
           <p>Fulfil approved requisitions and record the quantities physically issued.</p>
         </div>
-        <span className="workflow-demo-label">DEMO WORKFLOW</span>
       </div>
       <PageState
         kind="success"
         title="Physical issue controls stock"
-        description="Procurement approval does not change inventory. The balance changes only when Stores confirms an issue below."
+        description="Procurement approval does not change inventory. The backend posts stock movements only after Stores confirms the physical issue."
       />
       {notice && <div className="workflow-notice" role="status">{notice}</div>}
       {error && <div className="workflow-error" role="alert">{error}</div>}
@@ -300,7 +432,7 @@ export function StockIssuingPage() {
                 <th scope="col">REFERENCE</th>
                 <th scope="col">DEPARTMENT</th>
                 <th scope="col">LINES</th>
-                <th scope="col">APPROVED</th>
+                <th scope="col">REQUESTED</th>
                 <th scope="col">STATUS</th>
                 <th scope="col">ACTION</th>
               </tr>
@@ -314,12 +446,13 @@ export function StockIssuingPage() {
                   <td className="requisition-reference">{request.reference}</td>
                   <td>{request.department}</td>
                   <td>{request.lines.length}</td>
-                  <td>{formatDate(request.timeline.find((event) => event.status === 'Approved')?.date ?? request.createdAt)}</td>
+                  <td>{formatDate(request.createdAt)}</td>
                   <td><RequisitionStatusBadge status={request.status} /></td>
                   <td>
                     <button
                       className="workflow-table-action"
                       type="button"
+                      disabled={issueConfirming}
                       onClick={() => chooseRequest(request.id)}
                     >
                       <PackageCheck size={14} /> Issue
@@ -335,16 +468,63 @@ export function StockIssuingPage() {
       </section>
 
       {selectedRequest ? (
-        <IssuingDetails
-          requisition={selectedRequest}
-          actualQuantities={actualQuantities}
-          onQuantityChange={(lineId, value) => {
-            setActualQuantities((current) => ({ ...current, [lineId]: value }))
-            setError('')
-          }}
-          remarks={remarks}
-          onRemarksChange={setRemarks}
-        />
+        <>
+          <IssuingDetails
+            requisition={selectedRequest}
+            inventoryById={inventoryById}
+            actualQuantities={actualQuantities}
+            locationSelections={locationSelections}
+            pendingIssue={Boolean(pendingIssueId)}
+            onQuantityChange={(lineId, value) => {
+              setActualQuantities((current) => ({ ...current, [lineId]: value }))
+              setError('')
+            }}
+            onLocationChange={(lineId, value) =>
+              setLocationSelections((current) => ({ ...current, [lineId]: value }))
+            }
+            remarks={remarks}
+            onRemarksChange={setRemarks}
+          />
+          {issueHistoryQuery.error && (
+            <PageState
+              kind="error"
+              title="Issue history could not be loaded"
+              description={issueHistoryQuery.error.message}
+            />
+          )}
+          {issueHistory.length > 0 && (
+            <section className="panel completed-issuing">
+              <div className="requisition-panel-heading">
+                <div>
+                  <span className="requisition-panel-kicker">POSTED ISSUE HISTORY</span>
+                  <h2>Physical issues</h2>
+                </div>
+              </div>
+              <div className="requisition-table-scroll">
+                <table className="requisition-table requisition-register-table">
+                  <thead>
+                    <tr>
+                      <th scope="col">ISSUE REFERENCE</th>
+                      <th scope="col">POSTED AT</th>
+                      <th scope="col">ISSUING OFFICER</th>
+                      <th scope="col">LINES</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {issueHistory.map((issue) => (
+                      <tr key={issue.id}>
+                        <td className="requisition-reference">{issue.reference}</td>
+                        <td>{formatDateTime(issue.posted_at!)}</td>
+                        <td>{issue.issued_by_display_name}</td>
+                        <td>{issue.items.length}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          )}
+        </>
       ) : (
         <section className="panel workflow-empty-panel">
           <PageState
@@ -357,70 +537,40 @@ export function StockIssuingPage() {
       {selectedRequest && (
         <div className="issuing-confirm-row">
           <div>
-            <strong>Confirm only after physical picking</strong>
-            <span>Double-check actual quantities against the shelf before confirming.</span>
+            <strong>{pendingIssueId ? 'Retry posting confirmed issue' : 'Confirm only after physical picking'}</strong>
+            <span>
+              {pendingIssueId
+                ? 'A draft issue already exists; retry posts the same recorded quantities without creating another issue.'
+                : 'Double-check actual quantities and locations against the shelf before confirming.'}
+            </span>
           </div>
           <button
             className="inventory-button inventory-button--primary"
             type="button"
-            onClick={prepareIssue}
+            disabled={issueConfirming}
+            onClick={() => {
+              if (pendingIssueId) void confirmPhysicalIssue()
+              else prepareIssue()
+            }}
           >
-            <PackageCheck size={16} /> Review physical issue
+            <PackageCheck size={16} />
+            {issueConfirming
+              ? 'Posting physical issue…'
+              : pendingIssueId
+                ? 'Retry issue posting'
+                : 'Review physical issue'}
           </button>
         </div>
       )}
 
-      <section className="completed-issuing panel">
-        <div className="requisition-panel-heading">
-          <div>
-            <span className="requisition-panel-kicker">ISSUE REGISTER</span>
-            <h2>Fully issued requisitions</h2>
-            <p>Mark an issued request complete after the stores hand-off is recorded.</p>
-          </div>
-        </div>
-        <div className="requisition-table-scroll">
-          <table className="requisition-table requisition-register-table">
-            <thead>
-              <tr>
-                <th scope="col">REFERENCE</th>
-                <th scope="col">DEPARTMENT</th>
-                <th scope="col">ISSUED</th>
-                <th scope="col">STATUS</th>
-                <th scope="col">ACTION</th>
-              </tr>
-            </thead>
-            <tbody>
-              {issuedRequests.length > 0 ? issuedRequests.map((request) => (
-                <tr key={request.id}>
-                  <td className="requisition-reference">{request.reference}</td>
-                  <td>{request.department}</td>
-                  <td>{formatDate(request.timeline.find((event) => event.status === 'Issued')?.date ?? request.createdAt)}</td>
-                  <td><RequisitionStatusBadge status={request.status} /></td>
-                  <td>
-                    <button
-                      className="workflow-table-action"
-                      type="button"
-                      onClick={() => setCompleteId(request.id)}
-                    >
-                      <Check size={14} /> Complete
-                    </button>
-                  </td>
-                </tr>
-              )) : (
-                <tr><td className="requisition-table__empty" colSpan={5}>No fully issued requests are awaiting completion.</td></tr>
-              )}
-            </tbody>
-          </table>
-        </div>
-      </section>
-
       {selectedRequest && issueDialogOpen && (
         <ConfirmationDialog
           title="Confirm physical issuing?"
-          description="Confirm only the quantities physically picked. The inventory will be deducted now using these actual quantities."
+          description="Confirm only the quantities physically picked. The backend will deduct the actual quantities now."
           confirmLabel="Confirm physical issue"
-          onConfirm={confirmPhysicalIssue}
-          onCancel={closeIssueDialog}
+          onConfirm={() => void confirmPhysicalIssue()}
+          onCancel={() => setIssueDialogOpen(false)}
+          confirmDisabled={issueConfirming}
         >
           <div className="workflow-dialog-summary">
             <strong>{selectedRequest.reference}</strong>
@@ -431,15 +581,6 @@ export function StockIssuingPage() {
             ))}
           </div>
         </ConfirmationDialog>
-      )}
-      {pendingCompletion && (
-        <ConfirmationDialog
-          title="Mark requisition completed?"
-          description={`Confirm that the physical hand-off for ${pendingCompletion.reference} is complete.`}
-          confirmLabel="Mark completed"
-          onConfirm={confirmComplete}
-          onCancel={cancelCompleteDialog}
-        />
       )}
     </div>
   )

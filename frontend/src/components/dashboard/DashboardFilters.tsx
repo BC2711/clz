@@ -4,10 +4,10 @@ import type { DashboardDateRange } from '../../data/mockDashboard'
 interface DashboardFiltersProps {
   dateRange: DashboardDateRange
   onDateRangeChange: (value: DashboardDateRange) => void
-  categories: string[]
+  categories: Array<{ id: string; name: string }>
   selectedCategory: string
   onCategoryChange: (value: string) => void
-  stores: string[]
+  stores: Array<{ id: string; name: string }>
   selectedStore: string
   onStoreChange: (value: string) => void
   search: string
@@ -77,8 +77,8 @@ export function DashboardFilters({
           >
             <option value="">All categories</option>
             {categories.map((category) => (
-              <option value={category} key={category}>
-                {category}
+              <option value={category.id} key={category.id}>
+                {category.name}
               </option>
             ))}
           </select>
@@ -93,8 +93,8 @@ export function DashboardFilters({
           >
             <option value="">All stores</option>
             {stores.map((store) => (
-              <option value={store} key={store}>
-                {store}
+              <option value={store.id} key={store.id}>
+                {store.name}
               </option>
             ))}
           </select>

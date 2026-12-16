@@ -1,9 +1,12 @@
 from collections.abc import Iterator
 from decimal import Decimal
+from io import BytesIO
 from uuid import UUID, uuid4
 
 import pytest
+from fastapi import Request
 from fastapi.testclient import TestClient
+from openpyxl import load_workbook
 from sqlalchemy import create_engine, select
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
@@ -13,9 +16,10 @@ from app.core.config import get_settings
 from app.db.models import Base
 from app.db.session import get_db
 from app.main import app
-from app.modules.identity.models import Permission, Role, RolePermission, User, UserRole
+from app.modules.identity.models import Department, Permission, Role, RolePermission, User, UserRole
 from app.modules.identity.policies import ROLE_NAMES, ROLE_PERMISSIONS, PermissionCode, RoleCode
 from app.modules.identity.security import hash_password
+from app.modules.identity.service import record_audit_event
 from app.modules.inventory.models import (
     StockBalance,
 )
@@ -162,6 +166,28 @@ def test_item_crud_search_category_and_duplicate_part_number(
     assert by_part.json()["items"][0]["stock_status"] == "out_of_stock"
     assert by_description.json()["total"] == 1
 
+    second_created = client.post(
+        "/api/v1/inventory/items",
+        headers=_headers(stores_token),
+        json={
+            "part_number": "FUEL-002",
+            "name": "Petrol",
+            "unit_id": unit_id,
+            "minimum_stock_level": "30",
+        },
+    )
+    assert second_created.status_code == 201
+    sorted_items = client.get(
+        "/api/v1/inventory/items",
+        headers=_headers(stores_token),
+        params={"sort_by": "minimum_stock_level", "sort_order": "desc"},
+    )
+    assert sorted_items.status_code == 200
+    assert [entry["id"] for entry in sorted_items.json()["items"]] == [
+        second_created.json()["id"],
+        item["id"],
+    ]
+
     updated = client.patch(
         f"/api/v1/inventory/items/{item['id']}",
         headers=_headers(stores_token),
@@ -203,6 +229,43 @@ def test_item_crud_search_category_and_duplicate_part_number(
     )
     assert active_items.json()["total"] == 0
     assert all_items.json()["items"][0]["is_active"] is False
+
+
+def test_zero_quantity_stock_transfer_is_rejected_by_validation(
+    inventory_api: tuple[TestClient, dict[str, UUID], Engine],
+) -> None:
+    client, _, _ = inventory_api
+    stores_token = _token(client, RoleCode.STORES)
+    category_id, unit_id, store_id = _catalog(client, stores_token)
+    item = client.post(
+        "/api/v1/inventory/items",
+        headers=_headers(stores_token),
+        json={
+            "part_number": "ZERO-TRANSFER",
+            "name": "Zero quantity test",
+            "category_id": category_id,
+            "unit_id": unit_id,
+        },
+    )
+    assert item.status_code == 201
+
+    invalid_transfer = client.post(
+        "/api/v1/stock-transfers",
+        headers=_headers(stores_token),
+        json={
+            "items": [
+                {
+                    "item_id": item.json()["id"],
+                    "from_store_id": store_id,
+                    "to_store_id": store_id,
+                    "quantity_transferred": "0",
+                }
+            ]
+        },
+    )
+
+    assert invalid_transfer.status_code == 422
+    assert invalid_transfer.json()["error"]["code"] == "VALIDATION_ERROR"
 
 
 def test_store_bin_category_and_unit_crud_uses_soft_deactivation(
@@ -476,7 +539,13 @@ def test_department_user_can_search_but_cannot_manage_or_read_balances(
         "/api/v1/inventory/items",
         headers=_headers(department_token),
     )
+    blank_search = client.get(
+        "/api/v1/inventory/items",
+        headers=_headers(department_token),
+        params={"search": "   "},
+    )
     assert unfiltered_list.status_code == 403
+    assert blank_search.status_code == 403
     assert denied_create.status_code == 403
     assert denied_balances.status_code == 403
 
@@ -637,6 +706,44 @@ def test_stocktake_routes_register_and_blind_counts_hide_system_quantity(
     assert blind_line["part_number"] == "COUNT-001"
     assert "system_quantity" not in blind_line
     assert "quantity_expected" not in blind_line
+    assignments = client.put(
+        f"/api/v1/stocktakes/{stocktake_id}/assignments",
+        headers=_headers(stores_token),
+        json={
+            "assignments": [
+                {
+                    "count_id": blind_line["count_id"],
+                    "counter_id": str(user_ids[RoleCode.STORES.value]),
+                }
+            ]
+        },
+    )
+    assert assignments.status_code == 200
+    counted = client.put(
+        f"/api/v1/stocktakes/{stocktake_id}/counts/{blind_line['count_id']}",
+        headers=_headers(stores_token),
+        json={"physical_quantity": "2", "remarks": "Physical count"},
+    )
+    assert counted.status_code == 200
+    closed = client.post(
+        f"/api/v1/stocktakes/{stocktake_id}/close",
+        headers=_headers(stores_token),
+    )
+    assert closed.status_code == 200
+    variance_report = client.get(
+        "/api/v1/reports/stocktake-variance",
+        headers=_headers(stores_token),
+    )
+    assert variance_report.status_code == 200
+    assert variance_report.json()["rows"][0]["variance"] == "2.000000"
+    stocktake_notifications = client.get(
+        "/api/v1/notifications?unread_only=true",
+        headers=_headers(stores_token),
+    )
+    assert any(
+        row["notification_type"] == "stocktake.discrepancy"
+        for row in stocktake_notifications.json()["items"]
+    )
 
 
 def test_stock_adjustment_api_enforces_roles_and_audits_ledger_posting(
@@ -706,3 +813,719 @@ def test_stock_adjustment_api_enforces_roles_and_audits_ledger_posting(
             "stock_adjustments.approved",
             "stock_adjustments.posted",
         }
+
+
+def test_finance_expenditure_approval_is_separate_from_stock_requisition_approval(
+    inventory_api: tuple[TestClient, dict[str, UUID], Engine],
+) -> None:
+    client, _, _ = inventory_api
+    finance_token = _token(client, RoleCode.FINANCE)
+    procurement_token = _token(client, RoleCode.PROCUREMENT)
+    denied_stock_approval = client.post(
+        f"/api/v1/requisitions/{uuid4()}/approve",
+        headers=_headers(finance_token),
+        json={},
+    )
+    assert denied_stock_approval.status_code == 403
+
+    created = client.post(
+        "/api/v1/purchase-requests",
+        headers=_headers(procurement_token),
+        json={
+            "items": [
+                {
+                    "description": "Replacement equipment",
+                    "quantity_requested": "2",
+                }
+            ]
+        },
+    )
+    assert created.status_code == 201
+    request_id = created.json()["id"]
+    submitted = client.post(
+        f"/api/v1/purchase-requests/{request_id}/submit",
+        headers=_headers(procurement_token),
+    )
+    assert submitted.status_code == 200
+    assert submitted.json()["status"] == "Pending Finance Approval"
+
+    pending_finance_notifications = client.get(
+        "/api/v1/notifications?unread_only=true",
+        headers=_headers(finance_token),
+    )
+    assert any(
+        row["notification_type"] == "purchase_request.pending_approval"
+        and row["payload"]["purchase_request_id"] == request_id
+        for row in pending_finance_notifications.json()["items"]
+    )
+
+    finance_decision = client.post(
+        f"/api/v1/purchase-requests/{request_id}/finance-decision",
+        headers=_headers(finance_token),
+        json={"decision": "Approved", "comments": "Within budget"},
+    )
+    assert finance_decision.status_code == 200
+    assert finance_decision.json()["status"] == "Finance Approved"
+    requester_notifications = client.get(
+        "/api/v1/notifications",
+        headers=_headers(procurement_token),
+    )
+    assert any(
+        row["notification_type"] == "purchase_request.approved"
+        and row["payload"]["purchase_request_id"] == request_id
+        for row in requester_notifications.json()["items"]
+    )
+
+
+def test_procurement_api_exposes_supplier_request_quotation_and_order_lifecycle(
+    inventory_api: tuple[TestClient, dict[str, UUID], Engine],
+) -> None:
+    client, _, _ = inventory_api
+    procurement_token = _token(client, RoleCode.PROCUREMENT)
+    finance_token = _token(client, RoleCode.FINANCE)
+    procurement_headers = _headers(procurement_token)
+    finance_headers = _headers(finance_token)
+
+    supplier = client.post(
+        "/api/v1/suppliers",
+        headers=procurement_headers,
+        json={"code": "SUP-API-1", "name": "API Supplier"},
+    )
+    assert supplier.status_code == 201
+    supplier_id = supplier.json()["id"]
+    assert client.get("/api/v1/suppliers", headers=procurement_headers).json()["total"] == 1
+    assert (
+        client.get(
+            f"/api/v1/suppliers/{supplier_id}",
+            headers=procurement_headers,
+        ).status_code
+        == 200
+    )
+    assert (
+        client.patch(
+            f"/api/v1/suppliers/{supplier_id}",
+            headers=procurement_headers,
+            json={"phone": "555-0100"},
+        ).json()["phone"]
+        == "555-0100"
+    )
+
+    created_request = client.post(
+        "/api/v1/purchase-requests",
+        headers=procurement_headers,
+        json={"notes": "Quarterly supplies"},
+    )
+    assert created_request.status_code == 201
+    request_id = created_request.json()["id"]
+    added_items = client.post(
+        f"/api/v1/purchase-requests/{request_id}/items",
+        headers=procurement_headers,
+        json={
+            "items": [
+                {
+                    "description": "Replacement equipment",
+                    "quantity_requested": "3",
+                    "estimated_unit_price": "10",
+                    "currency_code": "USD",
+                }
+            ]
+        },
+    )
+    assert added_items.status_code == 200
+    request_item_id = added_items.json()["items"][0]["id"]
+    submitted = client.post(
+        f"/api/v1/purchase-requests/{request_id}/submit",
+        headers=procurement_headers,
+    )
+    assert submitted.json()["status"] == "Pending Finance Approval"
+    approved = client.post(
+        f"/api/v1/purchase-requests/{request_id}/finance-decision",
+        headers=finance_headers,
+        json={"decision": "Approved", "comments": "Approved"},
+    )
+    assert approved.json()["status"] == "Finance Approved"
+    assert (
+        len(
+            client.get(
+                f"/api/v1/purchase-requests/{request_id}/approvals",
+                headers=finance_headers,
+            ).json()
+        )
+        == 1
+    )
+    assert (
+        client.get(
+            f"/api/v1/purchase-requests/{request_id}/history",
+            headers=procurement_headers,
+        ).status_code
+        == 200
+    )
+
+    quotation = client.post(
+        f"/api/v1/purchase-requests/{request_id}/quotations",
+        headers=procurement_headers,
+        json={
+            "supplier_id": supplier_id,
+            "quote_reference": "QUOTE-API-1",
+            "currency_code": "USD",
+            "items": [
+                {
+                    "purchase_request_item_id": request_item_id,
+                    "description": "Replacement equipment",
+                    "quantity_quoted": "3",
+                    "unit_price": "10",
+                }
+            ],
+        },
+    )
+    assert quotation.status_code == 201
+    assert (
+        client.get(
+            f"/api/v1/purchase-requests/{request_id}/quotations",
+            headers=procurement_headers,
+        ).json()["total"]
+        == 1
+    )
+
+    order = client.post(
+        "/api/v1/purchase-orders",
+        headers=procurement_headers,
+        json={
+            "supplier_id": supplier_id,
+            "purchase_request_id": request_id,
+            "supplier_quotation_id": quotation.json()["id"],
+        },
+    )
+    assert order.status_code == 201
+    order_id = order.json()["id"]
+    added_order_items = client.post(
+        f"/api/v1/purchase-orders/{order_id}/items",
+        headers=procurement_headers,
+        json={
+            "items": [
+                {
+                    "purchase_request_item_id": request_item_id,
+                    "description": "Replacement equipment",
+                    "quantity_ordered": "3",
+                    "unit_price": "10",
+                    "currency_code": "USD",
+                }
+            ]
+        },
+    )
+    assert added_order_items.status_code == 200
+    placed = client.post(
+        f"/api/v1/purchase-orders/{order_id}/place",
+        headers=procurement_headers,
+    )
+    assert placed.status_code == 200
+    assert placed.json()["status"] == "Ordered"
+    assert (
+        client.get(
+            f"/api/v1/purchase-orders/{order_id}",
+            headers=procurement_headers,
+        ).json()["items"][0]["quantity_outstanding"]
+        == "3.000000"
+    )
+    assert (
+        client.get(
+            "/api/v1/purchase-orders/outstanding",
+            headers=procurement_headers,
+        ).json()["total"]
+        == 1
+    )
+    assert (
+        client.get(
+            "/api/v1/purchase-orders/commitments",
+            headers=finance_headers,
+        ).json()["total"]
+        == 1
+    )
+    assert (
+        client.get(
+            f"/api/v1/purchase-orders/{order_id}/history",
+            headers=procurement_headers,
+        ).status_code
+        == 200
+    )
+    supplier_transactions = client.get(
+        f"/api/v1/suppliers/{supplier_id}/transactions",
+        headers=procurement_headers,
+    )
+    assert supplier_transactions.status_code == 200
+    assert supplier_transactions.json()["total"] == 2
+    assert (
+        client.delete(
+            f"/api/v1/suppliers/{supplier_id}",
+            headers=procurement_headers,
+        ).json()["is_active"]
+        is False
+    )
+
+
+def test_stock_return_transfer_quarantine_and_disposal_api_lifecycle(
+    inventory_api: tuple[TestClient, dict[str, UUID], Engine],
+) -> None:
+    client, _, engine = inventory_api
+    stores_token = _token(client, RoleCode.STORES)
+    administrator_token = _token(client, RoleCode.SYSTEM_ADMINISTRATOR)
+    stores_headers = _headers(stores_token)
+    _, unit_id, source_store_id = _catalog(client, stores_token)
+    destination_store = client.post(
+        "/api/v1/inventory/stores",
+        headers=stores_headers,
+        json={"code": "QUARANTINE-STORE", "name": "Quarantine Store"},
+    )
+    assert destination_store.status_code == 201
+    destination_store_id = destination_store.json()["id"]
+    quarantine_bin = client.post(
+        f"/api/v1/inventory/stores/{destination_store_id}/bin-locations",
+        headers=stores_headers,
+        json={"code": "HOLD", "name": "Quarantine hold", "is_quarantine": True},
+    )
+    assert quarantine_bin.status_code == 201
+    assert quarantine_bin.json()["is_quarantine"] is True
+    item = client.post(
+        "/api/v1/inventory/items",
+        headers=stores_headers,
+        json={"part_number": "ADV-OPS-001", "name": "Advanced stock", "unit_id": unit_id},
+    )
+    assert item.status_code == 201
+    item_id = UUID(item.json()["id"])
+    department = Department(code="RETURNS", name="Returns Department", is_active=True)
+    with Session(engine) as session:
+        session.add(department)
+        session.flush()
+        department_id = department.id
+        session.add(
+            StockBalance(
+                item_id=item_id,
+                store_id=UUID(source_store_id),
+                bin_location_id=None,
+                quantity_on_hand=Decimal("10"),
+            )
+        )
+        session.commit()
+
+    returned = client.post(
+        "/api/v1/stock-returns",
+        headers=stores_headers,
+        json={
+            "department_id": str(department_id),
+            "remarks": "Unused stock returned",
+            "items": [
+                {
+                    "item_id": str(item_id),
+                    "store_id": source_store_id,
+                    "quantity_returned": "3",
+                    "condition": "Good",
+                }
+            ],
+        },
+    )
+    assert returned.status_code == 201, returned.text
+    return_id = returned.json()["id"]
+    return_item_id = returned.json()["items"][0]["id"]
+    confirmed_return = client.post(
+        f"/api/v1/stock-returns/{return_id}/confirm",
+        headers=stores_headers,
+        json={
+            "items": [
+                {
+                    "stock_return_item_id": return_item_id,
+                    "quantity_accepted": "2",
+                }
+            ]
+        },
+    )
+    assert confirmed_return.status_code == 200
+    return_ledger = client.get(
+        f"/api/v1/stock-returns/{return_id}/ledger",
+        headers=stores_headers,
+    )
+    assert return_ledger.status_code == 200
+    assert return_ledger.json()[0]["quantity_in"] == "2.000000"
+
+    transfer = client.post(
+        "/api/v1/stock-transfers",
+        headers=stores_headers,
+        json={
+            "remarks": "Move stock to destination",
+            "items": [
+                {
+                    "item_id": str(item_id),
+                    "from_store_id": source_store_id,
+                    "to_store_id": destination_store_id,
+                    "quantity_transferred": "2",
+                }
+            ],
+        },
+    )
+    assert transfer.status_code == 201
+    transfer_id = transfer.json()["id"]
+    assert (
+        client.post(
+            f"/api/v1/stock-transfers/{transfer_id}/confirm",
+            headers=stores_headers,
+        ).status_code
+        == 200
+    )
+    transfer_ledger = client.get(
+        f"/api/v1/stock-transfers/{transfer_id}/ledger",
+        headers=stores_headers,
+    )
+    assert transfer_ledger.status_code == 200
+    assert len(transfer_ledger.json()) == 2
+    assert {row["transaction_type"] for row in transfer_ledger.json()} == {"transfer"}
+    assert all(row["item_part_number"] == "ADV-OPS-001" for row in transfer_ledger.json())
+
+    quarantined = client.post(
+        "/api/v1/quarantine-records",
+        headers=stores_headers,
+        json={
+            "item_id": str(item_id),
+            "source_store_id": source_store_id,
+            "quarantine_store_id": destination_store_id,
+            "quarantine_bin_location_id": quarantine_bin.json()["id"],
+            "quantity_quarantined": "2",
+            "reason_type": "damaged",
+            "reason": "Damaged packaging",
+            "condition": "Packaging is torn",
+        },
+    )
+    assert quarantined.status_code == 201
+    quarantine_id = quarantined.json()["id"]
+    assert quarantined.json()["recorded_by_id"] is not None
+    assert (
+        client.patch(
+            f"/api/v1/inventory/bin-locations/{quarantine_bin.json()['id']}",
+            headers=stores_headers,
+            json={"is_quarantine": False},
+        ).status_code
+        == 422
+    )
+    with Session(engine) as session:
+        session.add(
+            StockBalance(
+                item_id=item_id,
+                store_id=UUID(destination_store_id),
+                bin_location_id=UUID(quarantine_bin.json()["id"]),
+                quantity_on_hand=Decimal("2"),
+            )
+        )
+        session.commit()
+    quarantine_ledger = client.get(
+        f"/api/v1/quarantine-records/{quarantine_id}/ledger",
+        headers=stores_headers,
+    )
+    assert quarantine_ledger.status_code == 200
+    assert len(quarantine_ledger.json()) == 2
+    inspected = client.post(
+        f"/api/v1/quarantine-records/{quarantine_id}/inspection",
+        headers=stores_headers,
+        json={
+            "findings": "Not fit for use",
+            "recommendation": "Dispose of the damaged item",
+        },
+    )
+    assert inspected.status_code == 200
+    disposal = client.post(
+        "/api/v1/disposal-requests",
+        headers=stores_headers,
+        json={
+            "reason": "Damaged item",
+            "items": [
+                {
+                    "quarantine_record_id": quarantine_id,
+                    "quantity_to_dispose": "1",
+                }
+            ],
+        },
+    )
+    assert disposal.status_code == 201
+    disposal_id = disposal.json()["id"]
+    denied_approval = client.post(
+        f"/api/v1/disposal-requests/{disposal_id}/decision",
+        headers=stores_headers,
+        json={"decision": "Approved"},
+    )
+    assert denied_approval.status_code == 403
+    approved_disposal = client.post(
+        f"/api/v1/disposal-requests/{disposal_id}/decision",
+        headers=_headers(administrator_token),
+        json={"decision": "Approved", "comments": "Approved"},
+    )
+    assert approved_disposal.status_code == 200
+    completed_disposal = client.post(
+        f"/api/v1/disposal-requests/{disposal_id}/complete",
+        headers=stores_headers,
+    )
+    assert completed_disposal.status_code == 200
+    assert completed_disposal.json()["disposed_by_id"] is not None
+    disposal_ledger = client.get(
+        f"/api/v1/disposal-requests/{disposal_id}/ledger",
+        headers=stores_headers,
+    )
+    assert disposal_ledger.status_code == 200
+    assert disposal_ledger.json()[0]["quantity_out"] == "1.000000"
+    damaged_report = client.get(
+        "/api/v1/reports/expired-damaged-stock",
+        headers=stores_headers,
+    )
+    assert damaged_report.status_code == 200
+    assert any(row["condition"] == "Damaged" for row in damaged_report.json()["rows"])
+    disposal_report = client.get(
+        "/api/v1/reports/disposals",
+        headers=stores_headers,
+    )
+    assert disposal_report.status_code == 200
+    assert disposal_report.json()["rows"][0]["reference"] == disposal.json()["reference"]
+
+
+def test_reports_export_formats_and_audit_logs_are_read_only(
+    inventory_api: tuple[TestClient, dict[str, UUID], Engine],
+) -> None:
+    client, _, engine = inventory_api
+    stores_token = _token(client, RoleCode.STORES)
+    stores_headers = _headers(stores_token)
+    category_id, unit_id, store_id = _catalog(client, stores_token)
+    item = client.post(
+        "/api/v1/inventory/items",
+        headers=stores_headers,
+        json={
+            "part_number": "REPORT-001",
+            "name": "Report test item",
+            "category_id": category_id,
+            "unit_id": unit_id,
+            "minimum_stock_level": "5",
+        },
+    )
+    assert item.status_code == 201
+    with Session(engine) as session:
+        session.add(
+            StockBalance(
+                item_id=UUID(item.json()["id"]),
+                store_id=UUID(store_id),
+                bin_location_id=None,
+                quantity_on_hand=Decimal("3"),
+            )
+        )
+        session.commit()
+
+    report = client.get("/api/v1/reports/current-stock", headers=stores_headers)
+    assert report.status_code == 200
+    assert report.json()["total"] == 1
+    assert report.json()["rows"][0]["part_number"] == "REPORT-001"
+    assert report.json()["rows"][0]["quantity_on_hand"] == "3.000000"
+    low_stock_report = client.get(
+        "/api/v1/reports/low-stock",
+        headers=stores_headers,
+    )
+    assert low_stock_report.status_code == 200
+    assert low_stock_report.json()["rows"][0]["part_number"] == "REPORT-001"
+    next_page = client.get(
+        "/api/v1/reports/current-stock?offset=1&limit=1",
+        headers=stores_headers,
+    )
+    assert next_page.status_code == 200
+    assert next_page.json()["rows"] == []
+    assert next_page.json()["total"] == 1
+    assert (
+        client.get(
+            "/api/v1/reports/current-stock?start_date=2026-01-01",
+            headers=stores_headers,
+        ).status_code
+        == 422
+    )
+
+    csv_report = client.get(
+        "/api/v1/reports/current-stock?format=csv",
+        headers=stores_headers,
+    )
+    assert csv_report.status_code == 200
+    assert "REPORT-001" in csv_report.text
+
+    excel_report = client.get(
+        "/api/v1/reports/current-stock?format=xlsx",
+        headers=stores_headers,
+    )
+    workbook = load_workbook(BytesIO(excel_report.content), read_only=True)
+    assert excel_report.status_code == 200
+    assert list(workbook.active.values)[1][0] == "REPORT-001"
+
+    pdf_report = client.get(
+        "/api/v1/reports/current-stock?format=pdf",
+        headers=stores_headers,
+    )
+    assert pdf_report.status_code == 200
+    assert pdf_report.content.startswith(b"%PDF")
+
+    admin_headers = _headers(_token(client, RoleCode.SYSTEM_ADMINISTRATOR))
+    audit_logs = client.get("/api/v1/audit-logs", headers=admin_headers)
+    assert audit_logs.status_code == 200
+    assert any(row["action"] == "reports.generated" for row in audit_logs.json()["items"])
+    assert client.patch("/api/v1/audit-logs", headers=admin_headers).status_code == 405
+
+
+def test_notifications_cover_requisitions_and_low_stock_and_are_user_scoped(
+    inventory_api: tuple[TestClient, dict[str, UUID], Engine],
+) -> None:
+    client, user_ids, engine = inventory_api
+    stores_token = _token(client, RoleCode.STORES)
+    procurement_token = _token(client, RoleCode.PROCUREMENT)
+    department_token = _token(client, RoleCode.DEPARTMENT_USER)
+    category_id, unit_id, store_id = _catalog(client, stores_token)
+    item = client.post(
+        "/api/v1/inventory/items",
+        headers=_headers(stores_token),
+        json={
+            "part_number": "ALERT-001",
+            "name": "Low stock test item",
+            "category_id": category_id,
+            "unit_id": unit_id,
+            "minimum_stock_level": "10",
+        },
+    )
+    assert item.status_code == 201
+    with Session(engine) as session:
+        session.add(
+            StockBalance(
+                item_id=UUID(item.json()["id"]),
+                store_id=UUID(store_id),
+                bin_location_id=None,
+                quantity_on_hand=Decimal("2"),
+            )
+        )
+        department = Department(code="ALERTS", name="Alerts Department", is_active=True)
+        session.add(department)
+        session.flush()
+        from app.modules.requisitions.models import Requisition
+
+        requisition = Requisition(
+            reference="REQ-ALERT-001",
+            requested_by_id=user_ids[RoleCode.DEPARTMENT_USER.value],
+            department_id=department.id,
+            status="Pending Approval",
+        )
+        session.add(requisition)
+        session.flush()
+        record_audit_event(
+            session,
+            action="requisitions.submitted",
+            entity_type="requisition",
+            entity_id=requisition.id,
+            actor_id=requisition.requested_by_id,
+            remote_address=None,
+            after_data={"status": "Pending Approval"},
+        )
+        requisition_id = requisition.id
+        session.commit()
+
+    pending_notifications = client.get(
+        "/api/v1/notifications?unread_only=true",
+        headers=_headers(procurement_token),
+    )
+    assert {row["notification_type"] for row in pending_notifications.json()["items"]} >= {
+        "inventory.low_stock",
+        "requisition.pending_approval",
+    }
+
+    with Session(engine) as session:
+        record_audit_event(
+            session,
+            action="requisitions.approved",
+            entity_type="requisition",
+            entity_id=requisition_id,
+            actor_id=user_ids[RoleCode.PROCUREMENT.value],
+            remote_address=None,
+            after_data={"status": "Approved"},
+        )
+        session.commit()
+
+    procurement_notifications = client.get(
+        "/api/v1/notifications?unread_only=true",
+        headers=_headers(procurement_token),
+    )
+    assert procurement_notifications.status_code == 200
+    assert {row["notification_type"] for row in procurement_notifications.json()["items"]} == {
+        "inventory.low_stock"
+    }
+
+    store_notifications = client.get(
+        "/api/v1/notifications",
+        headers=_headers(stores_token),
+    )
+    awaiting_stores = next(
+        row
+        for row in store_notifications.json()["items"]
+        if row["notification_type"] == "requisition.awaiting_stores"
+    )
+    marked_read = client.patch(
+        f"/api/v1/notifications/{awaiting_stores['id']}/read",
+        headers=_headers(stores_token),
+    )
+    assert marked_read.status_code == 200
+    assert marked_read.json()["read_at"] is not None
+    assert (
+        client.patch(
+            f"/api/v1/notifications/{awaiting_stores['id']}/read",
+            headers=_headers(department_token),
+        ).status_code
+        == 404
+    )
+
+    requester_notifications = client.get(
+        "/api/v1/notifications",
+        headers=_headers(department_token),
+    )
+    assert any(
+        row["notification_type"] == "requisition.approved"
+        for row in requester_notifications.json()["items"]
+    )
+
+
+def test_audit_event_captures_api_request_metadata(
+    inventory_api: tuple[TestClient, dict[str, UUID], Engine],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _, user_ids, engine = inventory_api
+    request = Request(
+        {
+            "type": "http",
+            "http_version": "1.1",
+            "method": "POST",
+            "scheme": "http",
+            "server": ("testserver", 80),
+            "client": ("127.0.0.1", 1234),
+            "path": "/api/v1/test-audit",
+            "query_string": b"private=value",
+            "headers": [
+                (b"user-agent", b"CLZ test client"),
+                (b"x-request-id", b"trace-123"),
+            ],
+        }
+    )
+    monkeypatch.setattr("app.db.session.get_engine", lambda: engine)
+    database = get_db(request)
+    session = next(database)
+    record_audit_event(
+        session,
+        action="test.request_recorded",
+        entity_type="user",
+        entity_id=user_ids[RoleCode.STORES.value],
+        actor_id=user_ids[RoleCode.STORES.value],
+        remote_address=request.client.host,
+    )
+    session.commit()
+    database.close()
+
+    with Session(engine) as session:
+        event = session.scalar(select(AuditLog).where(AuditLog.action == "test.request_recorded"))
+    assert event is not None
+    assert event.module == "test"
+    assert event.request_metadata == {
+        "method": "POST",
+        "path": "/api/v1/test-audit",
+        "request_id": "trace-123",
+        "user_agent": "CLZ test client",
+    }

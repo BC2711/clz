@@ -5,13 +5,13 @@ import { modules, dashboardNavigation } from '../../data/navigation'
 import { PageState } from '../ui/PageState'
 import { Sidebar } from './Sidebar'
 import { Topbar } from './Topbar'
-import { useDemoRole } from '../../context/useDemoRole'
+import { usePermissions } from '../../context/usePermissions'
 
 export function AppLayout() {
   const [collapsed, setCollapsed] = useState(false)
   const [mobileNavOpen, setMobileNavOpen] = useState(false)
   const location = useLocation()
-  const { role, canAccessPath } = useDemoRole()
+  const { canAccessPath } = usePermissions()
   const canAccessPage = canAccessPath(location.pathname)
   const currentPage = useMemo(
     () => {
@@ -77,8 +77,8 @@ export function AppLayout() {
           ) : (
             <PageState
               kind="error"
-              title="This module is not available for the selected demo role"
-              description={`The ${role} preview does not have permission to access this page. Change the demo role from the profile menu to inspect its permitted modules.`}
+              title="Permission required"
+              description="Your account does not have permission to access this page. Contact an administrator if you need access."
             />
           )}
           <footer className="app-footer">

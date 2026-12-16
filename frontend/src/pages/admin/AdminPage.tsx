@@ -1,148 +1,177 @@
 import { useMemo, useState } from 'react'
 import type { FormEvent } from 'react'
-import {
-  Check,
-  Pencil,
-  Plus,
-  Search,
-  ShieldCheck,
-  UserRoundX,
-} from 'lucide-react'
-import { Link, useLocation } from 'react-router-dom'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { Check, Download, Plus, Search, UserRoundX } from 'lucide-react'
+import { useLocation } from 'react-router-dom'
 import { PageState } from '../../components/ui/PageState'
-import { useAdmin } from '../../context/useAdmin'
-import { useDemoRole } from '../../context/useDemoRole'
+import { useAuth } from '../../context/useAuth'
 import {
-  adminPermissionList,
-  adminRoleList,
-  catalogCode,
-  roleDescriptions,
-  type AdminCatalogKind,
-  type AdminCatalogRecord,
-  type AdminUser,
-  type SystemSetting,
-} from '../../data/mockAdministration'
+  createAdminUser,
+  getAllAdminUsers,
+  replaceAdminUserDepartments,
+  replaceAdminUserRoles,
+  resetAdminUserPassword,
+  setAdminUserActivation,
+  type AdminUserRecord,
+  type CreateAdminUserPayload,
+} from '../../services/api/adminUsers'
 import {
-  hasDemoPermission,
-  isDemoRole,
-  type DemoPermission,
-} from '../../data/demoPermissions'
+  exportAuditLogs,
+  getAllAuditLogs,
+} from '../../services/api/auditLogs'
+import {
+  createInventoryBinLocation,
+  createInventoryCategory,
+  createInventoryStore,
+  createInventoryUnit,
+  getInventoryBinLocations,
+  getInventoryCategories,
+  getInventoryConventions,
+  getInventoryReorderFormula,
+  getInventoryStores,
+  getInventoryUnits,
+  updateInventoryConventions,
+  updateInventoryReorderFormula,
+  updateInventoryBinLocation,
+  updateInventoryCategory,
+  updateInventoryStore,
+  updateInventoryUnit,
+  type InventoryBinLocation,
+  type InventoryCategory,
+  type InventoryStore,
+  type InventoryUnit,
+} from '../../services/api/inventory'
 
 interface AdminScreen {
   title: string
   description: string
-  permission: DemoPermission
+  permission?: string
+  supported: boolean
 }
 
 const screens: Record<string, AdminScreen> = {
   '/users': {
     title: 'User management',
-    description: 'Manage illustrative user records and role assignments.',
-    permission: 'admin:users',
+    description: 'Manage backend user accounts, roles, departments, activation, and password resets.',
+    permission: 'users:manage',
+    supported: true,
   },
   '/departments': {
     title: 'Departments',
-    description: 'Maintain the department register used in sample workflows.',
-    permission: 'admin:departments',
+    description: 'Department catalog management is not exposed by the backend API.',
+    supported: false,
   },
   '/roles': {
     title: 'Roles',
-    description: 'Review the agreed CLZ role set and its illustrative permissions.',
-    permission: 'admin:roles',
+    description: 'Role catalog and role editing endpoints are not exposed by the backend API.',
+    supported: false,
   },
   '/permissions': {
     title: 'Permission management',
-    description: 'Preview permissions available to each demo role.',
-    permission: 'admin:permissions',
+    description: 'Permission matrix editing is not exposed by the backend API.',
+    supported: false,
   },
   '/stores': {
     title: 'Stores and locations',
-    description: 'Maintain sample store and location records.',
-    permission: 'admin:stores',
+    description: 'Manage live inventory stores.',
+    permission: 'inventory:manage',
+    supported: true,
   },
   '/categories': {
     title: 'Categories',
-    description: 'Maintain the categories used by illustrative inventory.',
-    permission: 'admin:categories',
+    description: 'Manage live inventory categories.',
+    permission: 'inventory:manage',
+    supported: true,
   },
   '/units': {
     title: 'Units of measure',
-    description: 'Maintain unit labels available to inventory records.',
-    permission: 'admin:units',
+    description: 'Manage live inventory units.',
+    permission: 'inventory:manage',
+    supported: true,
   },
   '/bin-locations': {
     title: 'Bin locations',
-    description: 'Maintain illustrative bin and shelf locations.',
-    permission: 'admin:binLocations',
+    description: 'Manage live bin and quarantine locations.',
+    permission: 'inventory:manage',
+    supported: true,
   },
   '/settings': {
-    title: 'System settings',
-    description: 'Edit presentation settings in the current demo session.',
-    permission: 'admin:settings',
+    title: 'Inventory settings',
+    description: 'Configure the backend reorder formula and inventory identifier conventions.',
+    permission: 'inventory:manage',
+    supported: true,
   },
   '/audit-logs': {
     title: 'Audit logs',
-    description: 'Review sample activity and administrative changes made in this tab.',
-    permission: 'admin:auditLogs',
+    description: 'Search and export persisted backend audit events.',
+    permission: 'audit_logs:read',
+    supported: true,
   },
   '/backups': {
     title: 'Backup history',
-    description: 'Review illustrative backup entries. Backup operations are not connected.',
-    permission: 'admin:backups',
+    description: 'No backup history API is available.',
+    supported: false,
   },
 }
 
-const catalogScreens: Record<
-  string,
-  { kind: AdminCatalogKind; title: string; permission: DemoPermission }
-> = {
-  '/departments': {
-    kind: 'departments',
-    title: 'Department',
-    permission: 'admin:departments',
-  },
-  '/stores': { kind: 'stores', title: 'Store', permission: 'admin:stores' },
-  '/categories': {
-    kind: 'categories',
-    title: 'Category',
-    permission: 'admin:categories',
-  },
-  '/units': { kind: 'units', title: 'Unit', permission: 'admin:units' },
-  '/bin-locations': {
-    kind: 'binLocations',
-    title: 'Bin location',
-    permission: 'admin:binLocations',
-  },
-}
+type CatalogKind = 'stores' | 'categories' | 'units' | 'bin-locations'
 
-type CatalogFormState = {
+interface CatalogRecord {
+  id: string
   code: string
   name: string
   description: string
-  active: boolean
+  is_active: boolean
+  store_id?: string
+  is_quarantine?: boolean
+  symbol?: string | null
 }
 
-type UserFormState = {
+interface CatalogForm {
+  code: string
   name: string
-  email: string
-  department: string
-  role: AdminUser['role']
-  active: boolean
+  description: string
+  symbol: string
+  storeId: string
+  isQuarantine: boolean
 }
 
-const emptyCatalogForm: CatalogFormState = {
+interface UserForm {
+  username: string
+  displayName: string
+  email: string
+  password: string
+  roleCodes: string
+  departmentIds: string
+}
+
+const emptyCatalogForm: CatalogForm = {
   code: '',
   name: '',
   description: '',
-  active: true,
+  symbol: '',
+  storeId: '',
+  isQuarantine: false,
 }
 
-const emptyUserForm: UserFormState = {
-  name: '',
+const emptyUserForm: UserForm = {
+  username: '',
+  displayName: '',
   email: '',
-  department: '',
-  role: 'Department User',
-  active: true,
+  password: '',
+  roleCodes: '',
+  departmentIds: '',
+}
+
+const catalogPaths: Record<string, CatalogKind> = {
+  '/stores': 'stores',
+  '/categories': 'categories',
+  '/units': 'units',
+  '/bin-locations': 'bin-locations',
+}
+
+function splitValues(value: string): string[] {
+  return [...new Set(value.split(',').map((entry) => entry.trim()).filter(Boolean))]
 }
 
 function dateLabel(value: string): string {
@@ -150,739 +179,494 @@ function dateLabel(value: string): string {
   return Number.isNaN(date.getTime()) ? value : date.toLocaleString()
 }
 
+function catalogRecord(
+  kind: CatalogKind,
+  value: InventoryStore | InventoryCategory | InventoryUnit | InventoryBinLocation,
+  storeName = '',
+): CatalogRecord {
+  if (kind === 'stores') {
+    const store = value as InventoryStore
+    return {
+      id: store.id,
+      code: store.code,
+      name: store.name,
+      description: store.description ?? '',
+      is_active: store.is_active,
+    }
+  }
+  if (kind === 'categories') {
+    const category = value as InventoryCategory
+    return {
+      id: category.id,
+      code: category.code,
+      name: category.name,
+      description: category.description ?? '',
+      is_active: category.is_active,
+    }
+  }
+  if (kind === 'units') {
+    const unit = value as InventoryUnit
+    return {
+      id: unit.id,
+      code: unit.code,
+      name: unit.name,
+      description: unit.symbol ?? '',
+      symbol: unit.symbol,
+      is_active: unit.is_active,
+    }
+  }
+  const bin = value as InventoryBinLocation
+  return {
+    id: bin.id,
+    code: bin.code,
+    name: bin.name ?? '',
+    description: storeName,
+    is_active: bin.is_active,
+    store_id: bin.store_id,
+    is_quarantine: bin.is_quarantine,
+  }
+}
+
 export function AdminPage() {
   const location = useLocation()
+  const queryClient = useQueryClient()
+  const { user } = useAuth()
   const screen = screens[location.pathname]
-  const { can, permissionMatrix } = useDemoRole()
-  const {
-    users,
-    catalogs,
-    settings,
-    auditLogs,
-    backups,
-    saveUser,
-    toggleUser,
-    saveCatalogRecord,
-    saveSystemSetting,
-    updateRolePermission,
-  } = useAdmin()
-  const [userForm, setUserForm] = useState<UserFormState>(emptyUserForm)
-  const [userEditId, setUserEditId] = useState<string>()
-  const [catalogForm, setCatalogForm] =
-    useState<CatalogFormState>(emptyCatalogForm)
-  const [catalogEditId, setCatalogEditId] = useState<string>()
-  const [settingValues, setSettingValues] = useState<Record<string, string>>({})
+  const catalogKind = catalogPaths[location.pathname]
   const [search, setSearch] = useState('')
   const [message, setMessage] = useState('')
   const [error, setError] = useState('')
+  const [userForm, setUserForm] = useState<UserForm>(emptyUserForm)
+  const [catalogForm, setCatalogForm] = useState<CatalogForm>(emptyCatalogForm)
+  const [editingCatalog, setEditingCatalog] = useState<CatalogRecord | null>(null)
+  const [assignmentUser, setAssignmentUser] = useState<AdminUserRecord | null>(null)
+  const [roleCodes, setRoleCodes] = useState('')
+  const [departmentIds, setDepartmentIds] = useState('')
+  const [resetUser, setResetUser] = useState<AdminUserRecord | null>(null)
+  const [newPassword, setNewPassword] = useState('')
+  const [reorderExpression, setReorderExpression] = useState<string>()
+  const [partNumberPattern, setPartNumberPattern] = useState<string>()
+  const [binLocationPattern, setBinLocationPattern] = useState<string>()
 
-  const catalogScreen = catalogScreens[location.pathname]
-  const catalogRecords = useMemo(
-    () => (catalogScreen ? catalogs[catalogScreen.kind] : []),
-    [catalogScreen, catalogs],
+  const usersQuery = useQuery({
+    queryKey: ['admin-users'],
+    queryFn: ({ signal }) => getAllAdminUsers(signal),
+    enabled: location.pathname === '/users' && Boolean(user?.permissions.includes('users:manage')),
+  })
+  const auditQuery = useQuery({
+    queryKey: ['audit-logs'],
+    queryFn: ({ signal }) => getAllAuditLogs({}, signal),
+    enabled: location.pathname === '/audit-logs' && Boolean(user?.permissions.includes('audit_logs:read')),
+  })
+  const storesQuery = useQuery({
+    queryKey: ['inventory', 'stores', 'admin'],
+    queryFn: ({ signal }) => getInventoryStores(true, signal),
+    enabled: Boolean(catalogKind),
+  })
+  const categoriesQuery = useQuery({
+    queryKey: ['inventory', 'categories', 'admin'],
+    queryFn: ({ signal }) => getInventoryCategories(true, signal),
+    enabled: catalogKind === 'categories',
+  })
+  const unitsQuery = useQuery({
+    queryKey: ['inventory', 'units', 'admin'],
+    queryFn: ({ signal }) => getInventoryUnits(true, signal),
+    enabled: catalogKind === 'units',
+  })
+  const binsQuery = useQuery({
+    queryKey: ['inventory', 'bin-locations', 'admin', storesQuery.data?.map((store) => store.id)],
+    queryFn: async ({ signal }) => {
+      const entries = await Promise.all(
+        (storesQuery.data ?? []).map(async (store) => ({
+          store,
+          bins: await getInventoryBinLocations(store.id, true, signal),
+        })),
+      )
+      return entries.flatMap(({ store, bins }) =>
+        bins.map((bin) => catalogRecord('bin-locations', bin, store.name)),
+      )
+    },
+    enabled: catalogKind === 'bin-locations' && Boolean(storesQuery.data?.length),
+  })
+  const reorderFormulaQuery = useQuery({
+    queryKey: ['inventory', 'reorder-formula'],
+    queryFn: ({ signal }) => getInventoryReorderFormula(signal),
+    enabled: location.pathname === '/settings',
+  })
+  const conventionsQuery = useQuery({
+    queryKey: ['inventory', 'conventions'],
+    queryFn: ({ signal }) => getInventoryConventions(signal),
+    enabled: location.pathname === '/settings',
+  })
+
+  const users = usersQuery.data ?? []
+  const auditLogs = auditQuery.data ?? []
+  const catalogRecords = useMemo(() => {
+    if (catalogKind === 'stores') return (storesQuery.data ?? []).map((entry) => catalogRecord('stores', entry))
+    if (catalogKind === 'categories') return (categoriesQuery.data ?? []).map((entry) => catalogRecord('categories', entry))
+    if (catalogKind === 'units') return (unitsQuery.data ?? []).map((entry) => catalogRecord('units', entry))
+    if (catalogKind === 'bin-locations') return binsQuery.data ?? []
+    return []
+  }, [catalogKind, storesQuery.data, categoriesQuery.data, unitsQuery.data, binsQuery.data])
+
+  const createUserMutation = useMutation({
+    mutationFn: createAdminUser,
+    onSuccess: async (created) => {
+      await queryClient.invalidateQueries({ queryKey: ['admin-users'] })
+      setUserForm(emptyUserForm)
+      setMessage(`User ${created.username} created.`)
+      setError('')
+    },
+    onError: (cause: Error) => setError(cause.message),
+  })
+  const activationMutation = useMutation({
+    mutationFn: ({ id, active }: { id: string; active: boolean }) => setAdminUserActivation(id, active),
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: ['admin-users'] })
+      setMessage('User activation updated.')
+      setError('')
+    },
+    onError: (cause: Error) => setError(cause.message),
+  })
+  const rolesMutation = useMutation({
+    mutationFn: ({ id, values }: { id: string; values: string[] }) => replaceAdminUserRoles(id, values),
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: ['admin-users'] })
+      setMessage('Role assignments replaced.')
+      setAssignmentUser(null)
+      setError('')
+    },
+    onError: (cause: Error) => setError(cause.message),
+  })
+  const departmentsMutation = useMutation({
+    mutationFn: ({ id, values }: { id: string; values: string[] }) => replaceAdminUserDepartments(id, values),
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: ['admin-users'] })
+      setMessage('Department assignments replaced.')
+      setAssignmentUser(null)
+      setError('')
+    },
+    onError: (cause: Error) => setError(cause.message),
+  })
+  const passwordMutation = useMutation({
+    mutationFn: ({ id, password }: { id: string; password: string }) => resetAdminUserPassword(id, password),
+    onSuccess: () => {
+      setResetUser(null)
+      setNewPassword('')
+      setMessage('User password reset.')
+      setError('')
+    },
+    onError: (cause: Error) => setError(cause.message),
+  })
+  const catalogMutation = useMutation({
+    mutationFn: async (input: { kind: CatalogKind; form: CatalogForm; record: CatalogRecord | null }) => {
+      const { kind, form, record } = input
+      if (kind === 'stores') {
+        return record
+          ? updateInventoryStore(record.id, { code: form.code, name: form.name, description: form.description || null })
+          : createInventoryStore({ code: form.code, name: form.name, description: form.description || null })
+      }
+      if (kind === 'categories') {
+        return record
+          ? updateInventoryCategory(record.id, { code: form.code, name: form.name, description: form.description || null })
+          : createInventoryCategory({ code: form.code, name: form.name, description: form.description || null, parent_id: null })
+      }
+      if (kind === 'units') {
+        return record
+          ? updateInventoryUnit(record.id, { code: form.code, name: form.name, symbol: form.symbol || null })
+          : createInventoryUnit({ code: form.code, name: form.name, symbol: form.symbol || null })
+      }
+      if (!form.storeId && !record) throw new Error('Select a store for the new bin location.')
+      return record
+        ? updateInventoryBinLocation(record.id, { code: form.code, name: form.name || null, is_quarantine: form.isQuarantine })
+        : createInventoryBinLocation(form.storeId, { code: form.code, name: form.name || null, is_quarantine: form.isQuarantine })
+    },
+    onSuccess: async () => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['inventory', 'stores'] }),
+        queryClient.invalidateQueries({ queryKey: ['inventory', 'stores', 'admin'] }),
+        queryClient.invalidateQueries({ queryKey: ['inventory', 'categories', 'admin'] }),
+        queryClient.invalidateQueries({ queryKey: ['inventory', 'units', 'admin'] }),
+        queryClient.invalidateQueries({ queryKey: ['inventory', 'bin-locations', 'admin'] }),
+      ])
+      setCatalogForm(emptyCatalogForm)
+      setEditingCatalog(null)
+      setMessage('Inventory catalog saved.')
+      setError('')
+    },
+    onError: (cause: Error) => setError(cause.message),
+  })
+  const toggleCatalogMutation = useMutation({
+    mutationFn: async ({ record, active }: { record: CatalogRecord; active: boolean }) => {
+      const payload = { is_active: active }
+      if (catalogKind === 'stores') return updateInventoryStore(record.id, payload)
+      if (catalogKind === 'categories') return updateInventoryCategory(record.id, payload)
+      if (catalogKind === 'units') return updateInventoryUnit(record.id, payload)
+      return updateInventoryBinLocation(record.id, payload)
+    },
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: ['inventory'] })
+      setMessage('Catalog activation updated.')
+      setError('')
+    },
+    onError: (cause: Error) => setError(cause.message),
+  })
+  const exportMutation = useMutation({
+    mutationFn: () => exportAuditLogs(),
+    onSuccess: (blob) => {
+      const url = URL.createObjectURL(blob)
+      const anchor = document.createElement('a')
+      anchor.href = url
+      anchor.download = 'audit-logs.csv'
+      anchor.click()
+      URL.revokeObjectURL(url)
+      setMessage('Audit log export downloaded.')
+      setError('')
+    },
+    onError: (cause: Error) => setError(cause.message),
+  })
+  const reorderFormulaMutation = useMutation({
+    mutationFn: updateInventoryReorderFormula,
+    onSuccess: async (result) => {
+      await queryClient.invalidateQueries({ queryKey: ['inventory', 'reorder-formula'] })
+      setReorderExpression(result.expression ?? '')
+      setMessage('Reorder formula saved.')
+      setError('')
+    },
+    onError: (cause: Error) => setError(cause.message),
+  })
+  const conventionsMutation = useMutation({
+    mutationFn: updateInventoryConventions,
+    onSuccess: async (result) => {
+      await queryClient.invalidateQueries({ queryKey: ['inventory', 'conventions'] })
+      setPartNumberPattern(result.part_number_pattern ?? '')
+      setBinLocationPattern(result.bin_location_pattern ?? '')
+      setMessage('Inventory conventions saved.')
+      setError('')
+    },
+    onError: (cause: Error) => setError(cause.message),
+  })
+
+  const filteredUsers = users.filter((entry) =>
+    [entry.username, entry.display_name, entry.email ?? ''].join(' ').toLowerCase().includes(search.trim().toLowerCase()),
   )
-  const filteredUsers = useMemo(() => {
-    const query = search.trim().toLocaleLowerCase()
-    return users.filter((user) =>
-      [user.name, user.email, user.department, user.role]
-        .join(' ')
-        .toLocaleLowerCase()
-        .includes(query),
-    )
-  }, [users, search])
-  const filteredCatalogRecords = useMemo(() => {
-    const query = search.trim().toLocaleLowerCase()
-    return catalogRecords.filter((record) =>
-      [record.code, record.name, record.description]
-        .join(' ')
-        .toLocaleLowerCase()
-        .includes(query),
-    )
-  }, [catalogRecords, search])
-  const filteredAuditLogs = useMemo(() => {
-    const query = search.trim().toLocaleLowerCase()
-    return auditLogs.filter((event) =>
-      [
-        event.date,
-        event.actor,
-        event.role,
-        event.action,
-        event.entity,
-        event.reference,
-        event.outcome,
-      ]
-        .join(' ')
-        .toLocaleLowerCase()
-        .includes(query),
-    )
-  }, [auditLogs, search])
+  const filteredAuditLogs = auditLogs.filter((entry) =>
+    [entry.actor_username ?? '', entry.action, entry.module, entry.entity_type, entry.entity_id, entry.created_at]
+      .join(' ')
+      .toLowerCase()
+      .includes(search.trim().toLowerCase()),
+  )
+  const filteredCatalogs = catalogRecords.filter((entry) =>
+    [entry.code, entry.name, entry.description].join(' ').toLowerCase().includes(search.trim().toLowerCase()),
+  )
 
   if (!screen) {
+    return <div className="page workflow-page"><PageState kind="error" title="Administration page not found" description="Choose a page from the Administration section." /></div>
+  }
+  if (screen.permission && !user?.permissions.includes(screen.permission)) {
+    return <div className="page workflow-page"><PageState kind="error" title="Administration permission required" description={`Your account needs ${screen.permission} to access this page.`} /></div>
+  }
+  if (!screen.supported) {
     return (
-      <div className="page workflow-page">
-        <PageState
-          kind="error"
-          title="Administration page not found"
-          description="Choose a page from the Administration section."
-        />
+      <div className="page workflow-page admin-page">
+        <div className="page-heading workflow-page-heading"><div><div className="eyebrow">SYSTEM · ADMINISTRATION</div><h1>{screen.title}</h1><p>{screen.description}</p></div></div>
+        <PageState kind="error" title="Not connected" description="No matching backend endpoint is currently available. This screen is intentionally not backed by demo data." />
       </div>
     )
   }
 
-  if (!can(screen.permission)) {
-    return (
-      <div className="page workflow-page">
-        <PageState
-          kind="error"
-          title="Administration permission required"
-          description="The selected demo role cannot access this administration page."
-        />
-      </div>
-    )
-  }
-
-  function showResult(result: { ok: true } | { ok: false; error: string }, success: string) {
-    if (result.ok) {
-      setError('')
-      setMessage(success)
-      return true
-    }
-    setMessage('')
-    setError(result.error)
-    return false
-  }
+  const queryError = location.pathname === '/users'
+    ? usersQuery.error
+    : location.pathname === '/audit-logs'
+      ? auditQuery.error
+      : location.pathname === '/settings'
+        ? reorderFormulaQuery.error ?? conventionsQuery.error
+        : storesQuery.error ?? categoriesQuery.error ?? unitsQuery.error ?? binsQuery.error
+  const queryLoading = location.pathname === '/users'
+    ? usersQuery.isLoading
+    : location.pathname === '/audit-logs'
+      ? auditQuery.isLoading
+      : location.pathname === '/settings'
+        ? reorderFormulaQuery.isLoading || conventionsQuery.isLoading
+        : storesQuery.isLoading || categoriesQuery.isLoading || unitsQuery.isLoading || binsQuery.isLoading
 
   function submitUser(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (
-      showResult(
-        saveUser({ ...userForm, ...(userEditId ? { id: userEditId } : {}) }),
-        userEditId ? 'Demo user updated.' : 'Demo user added.',
-      )
-    ) {
-      setUserForm(emptyUserForm)
-      setUserEditId(undefined)
+    const payload: CreateAdminUserPayload = {
+      username: userForm.username.trim(),
+      display_name: userForm.displayName.trim(),
+      email: userForm.email.trim() || null,
+      password: userForm.password,
+      role_codes: splitValues(userForm.roleCodes),
+      department_ids: splitValues(userForm.departmentIds),
     }
-  }
-
-  function editUser(user: AdminUser) {
-    setUserForm({
-      name: user.name,
-      email: user.email,
-      department: user.department,
-      role: user.role,
-      active: user.active,
-    })
-    setUserEditId(user.id)
-    setMessage('')
-    setError('')
+    createUserMutation.mutate(payload)
   }
 
   function submitCatalog(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (!catalogScreen) return
-    const result = saveCatalogRecord(catalogScreen.kind, {
-      ...catalogForm,
-      ...(catalogEditId ? { id: catalogEditId } : {}),
-    })
-    if (
-      showResult(
-        result,
-        catalogEditId
-          ? `${catalogScreen.title} updated.`
-          : `${catalogScreen.title} added.`,
-      )
-    ) {
-      setCatalogForm(emptyCatalogForm)
-      setCatalogEditId(undefined)
-    }
+    if (!catalogKind) return
+    catalogMutation.mutate({ kind: catalogKind, form: catalogForm, record: editingCatalog })
   }
 
-  function editCatalogRecord(record: AdminCatalogRecord) {
+  function editCatalog(record: CatalogRecord) {
+    setEditingCatalog(record)
     setCatalogForm({
       code: record.code,
       name: record.name,
       description: record.description,
-      active: record.active,
+      symbol: record.symbol ?? '',
+      storeId: record.store_id ?? '',
+      isQuarantine: record.is_quarantine ?? false,
     })
-    setCatalogEditId(record.id)
-    setMessage('')
-    setError('')
   }
-
-  function saveSetting(setting: SystemSetting) {
-    const value = settingValues[setting.id] ?? setting.value
-    showResult(saveSystemSetting(setting.id, value), `${setting.label} updated.`)
-  }
-
-  function permissionChanged(
-    role: AdminUser['role'],
-    permission: (typeof adminPermissionList)[number]['permission'],
-    enabled: boolean,
-  ) {
-    showResult(
-      updateRolePermission(role, permission, enabled),
-      `${role} permissions updated.`,
-    )
-  }
-
-  const catalogWritePermission = catalogScreen?.permission
-  const canEditCatalog =
-    catalogWritePermission !== undefined &&
-    can(catalogWritePermission)
-  const canManageUsers = can('admin:users')
 
   return (
     <div className="page workflow-page admin-page">
       <div className="page-heading workflow-page-heading">
-        <div>
-          <div className="eyebrow">SYSTEM · ADMINISTRATION</div>
-          <h1>{screen.title}</h1>
-          <p>{screen.description}</p>
-        </div>
+        <div><div className="eyebrow">SYSTEM · ADMINISTRATION</div><h1>{screen.title}</h1><p>{screen.description}</p></div>
       </div>
-
-      <PageState
-        kind="success"
-        title="Demo administration only"
-        description="Changes are held in memory for this browser tab and reset on reload. This UI is not authentication, durable storage, or a production security boundary."
-      />
-
-      {message && (
-        <div className="admin-feedback admin-feedback--success" role="status">
-          <Check size={16} /> {message}
-        </div>
-      )}
-      {error && (
-        <div className="admin-feedback admin-feedback--error" role="alert">
-          {error}
-        </div>
-      )}
-
-      {(location.pathname === '/users' ||
-        location.pathname === '/audit-logs' ||
-        catalogScreen) && (
+      {message && <div className="admin-feedback admin-feedback--success" role="status"><Check size={16} /> {message}</div>}
+      {error && <div className="admin-feedback admin-feedback--error" role="alert">{error}</div>}
+      {(location.pathname === '/users' || location.pathname === '/audit-logs' || catalogKind) && (
         <label className="admin-search">
           <Search size={15} aria-hidden="true" />
-          <span className="sr-only">Search {screen.title.toLocaleLowerCase()}</span>
-          <input
-            type="search"
-            value={search}
-            placeholder={`Search ${screen.title.toLocaleLowerCase()}`}
-            onChange={(event) => setSearch(event.target.value)}
-          />
+          <span className="sr-only">Search {screen.title.toLowerCase()}</span>
+          <input type="search" value={search} placeholder={`Search ${screen.title.toLowerCase()}`} onChange={(event) => setSearch(event.target.value)} />
         </label>
       )}
+      {queryLoading ? <PageState kind="loading" /> : queryError ? <PageState kind="error" title={`Could not load ${screen.title.toLowerCase()}`} description={queryError.message} /> : null}
 
-      {location.pathname === '/users' && (
+      {location.pathname === '/users' && !queryLoading && !queryError && (
         <>
-          {canManageUsers && (
-            <form className="transaction-panel admin-form" onSubmit={submitUser}>
-              <div className="transaction-panel-heading">
-                <div>
-                  <span className="transaction-kicker">
-                    {userEditId ? 'EDIT USER' : 'NEW USER'}
-                  </span>
-                  <h2>{userEditId ? 'Update demo user' : 'Add demo user'}</h2>
-                </div>
-              </div>
-              <div className="admin-form-grid">
-                <label>
-                  <span>Full name</span>
-                  <input
-                    required
-                    value={userForm.name}
-                    onChange={(event) =>
-                      setUserForm((form) => ({ ...form, name: event.target.value }))
-                    }
-                  />
-                </label>
-                <label>
-                  <span>Email address</span>
-                  <input
-                    required
-                    type="email"
-                    value={userForm.email}
-                    onChange={(event) =>
-                      setUserForm((form) => ({ ...form, email: event.target.value }))
-                    }
-                  />
-                </label>
-                <label>
-                  <span>Department</span>
-                  <input
-                    required
-                    value={userForm.department}
-                    onChange={(event) =>
-                      setUserForm((form) => ({
-                        ...form,
-                        department: event.target.value,
-                      }))
-                    }
-                  />
-                </label>
-                <label>
-                  <span>Role</span>
-                  <select
-                    value={userForm.role}
-                    onChange={(event) => {
-                      const nextRole = event.target.value
-                      if (isDemoRole(nextRole)) {
-                        setUserForm((form) => ({
-                          ...form,
-                          role: nextRole,
-                        }))
-                      }
-                    }}
-                  >
-                    {adminRoleList.map((role) => (
-                      <option key={role}>{role}</option>
-                    ))}
-                  </select>
-                </label>
-                <label className="admin-checkbox">
-                  <input
-                    type="checkbox"
-                    checked={userForm.active}
-                    onChange={(event) =>
-                      setUserForm((form) => ({
-                        ...form,
-                        active: event.target.checked,
-                      }))
-                    }
-                  />
-                  <span>Active</span>
-                </label>
-              </div>
-              <div className="admin-form-actions">
-                {userEditId && (
-                  <button
-                    className="inventory-button inventory-button--secondary"
-                    type="button"
-                    onClick={() => {
-                      setUserEditId(undefined)
-                      setUserForm(emptyUserForm)
-                    }}
-                  >
-                    Cancel edit
-                  </button>
-                )}
-                <button className="inventory-button inventory-button--primary" type="submit">
-                  <Plus size={15} /> {userEditId ? 'Save user' : 'Add user'}
-                </button>
-              </div>
+          <form className="transaction-panel admin-form" onSubmit={submitUser}>
+            <div className="transaction-panel-heading"><div><span className="transaction-kicker">CREATE ACCOUNT</span><h2>New backend user</h2></div></div>
+            <div className="admin-form-grid">
+              <label><span>Username</span><input required value={userForm.username} onChange={(event) => setUserForm((form) => ({ ...form, username: event.target.value }))} /></label>
+              <label><span>Display name</span><input required value={userForm.displayName} onChange={(event) => setUserForm((form) => ({ ...form, displayName: event.target.value }))} /></label>
+              <label><span>Email address</span><input type="email" value={userForm.email} onChange={(event) => setUserForm((form) => ({ ...form, email: event.target.value }))} /></label>
+              <label><span>Temporary password (12+ characters)</span><input required minLength={12} type="password" autoComplete="new-password" value={userForm.password} onChange={(event) => setUserForm((form) => ({ ...form, password: event.target.value }))} /></label>
+              <label><span>Role codes (comma-separated)</span><input value={userForm.roleCodes} onChange={(event) => setUserForm((form) => ({ ...form, roleCodes: event.target.value }))} placeholder="e.g. stores" /></label>
+              <label><span>Department UUIDs (comma-separated)</span><input value={userForm.departmentIds} onChange={(event) => setUserForm((form) => ({ ...form, departmentIds: event.target.value }))} /></label>
+            </div>
+            <div className="admin-form-actions"><button className="inventory-button inventory-button--primary" type="submit" disabled={createUserMutation.isPending}><Plus size={15} /> {createUserMutation.isPending ? 'Creating…' : 'Create user'}</button></div>
+          </form>
+          {assignmentUser && (
+            <section className="transaction-panel admin-form">
+              <div className="transaction-panel-heading"><div><span className="transaction-kicker">REPLACE ASSIGNMENTS</span><h2>{assignmentUser.username}</h2><p>Enter the complete new lists; these actions replace all current assignments.</p></div></div>
+              <label><span>Role codes</span><input value={roleCodes} onChange={(event) => setRoleCodes(event.target.value)} /></label>
+              <button className="inventory-button inventory-button--secondary" type="button" onClick={() => rolesMutation.mutate({ id: assignmentUser.id, values: splitValues(roleCodes) })} disabled={rolesMutation.isPending || !user?.permissions.includes('roles:manage')}>Replace roles</button>
+              <label><span>Department UUIDs</span><input value={departmentIds} onChange={(event) => setDepartmentIds(event.target.value)} /></label>
+              <button className="inventory-button inventory-button--secondary" type="button" onClick={() => departmentsMutation.mutate({ id: assignmentUser.id, values: splitValues(departmentIds) })} disabled={departmentsMutation.isPending}>Replace departments</button>
+              <button className="inventory-button inventory-button--secondary" type="button" onClick={() => setAssignmentUser(null)}>Close</button>
+            </section>
+          )}
+          {resetUser && (
+            <form className="transaction-panel admin-form" onSubmit={(event) => { event.preventDefault(); passwordMutation.mutate({ id: resetUser.id, password: newPassword }) }}>
+              <div className="transaction-panel-heading"><div><span className="transaction-kicker">PASSWORD RESET</span><h2>{resetUser.username}</h2></div></div>
+              <label><span>New password (12+ characters)</span><input required minLength={12} type="password" autoComplete="new-password" value={newPassword} onChange={(event) => setNewPassword(event.target.value)} /></label>
+              <button className="inventory-button inventory-button--primary" type="submit" disabled={passwordMutation.isPending}>Reset password</button>
+              <button className="inventory-button inventory-button--secondary" type="button" onClick={() => setResetUser(null)}>Cancel</button>
             </form>
           )}
           <section className="transaction-panel">
-            <div className="transaction-panel-heading">
-              <div>
-                <span className="transaction-kicker">USER REGISTER</span>
-                <h2>{filteredUsers.length} users</h2>
-              </div>
-            </div>
+            <div className="transaction-panel-heading"><div><span className="transaction-kicker">USER REGISTER</span><h2>{filteredUsers.length} users</h2></div></div>
             {filteredUsers.length ? (
-              <div className="transaction-table-scroll">
-                <table className="transaction-table">
-                  <thead>
-                    <tr>
-                      <th>Name</th>
-                      <th>Email</th>
-                      <th>Department</th>
-                      <th>Role</th>
-                      <th>Status</th>
-                      <th>Actions</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {filteredUsers.map((user) => (
-                      <tr key={user.id}>
-                        <td><strong>{user.name}</strong></td>
-                        <td>{user.email}</td>
-                        <td>{user.department}</td>
-                        <td>{user.role}</td>
-                        <td>{user.active ? 'Active' : 'Inactive'}</td>
-                        <td>
-                          <div className="admin-row-actions">
-                            <button
-                              className="workflow-table-action"
-                              type="button"
-                              disabled={!canManageUsers}
-                              onClick={() => editUser(user)}
-                            >
-                              <Pencil size={14} /> Edit
-                            </button>
-                            <button
-                              className="workflow-table-action"
-                              type="button"
-                              disabled={!canManageUsers}
-                              onClick={() =>
-                                showResult(
-                                  toggleUser(user.id),
-                                  user.active
-                                    ? 'Demo user deactivated.'
-                                    : 'Demo user activated.',
-                                )
-                              }
-                            >
-                              <UserRoundX size={14} />
-                              {user.active ? 'Deactivate' : 'Activate'}
-                            </button>
-                          </div>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            ) : (
-              <PageState kind="empty" title="No users match this search" />
-            )}
+              <div className="transaction-table-scroll"><table className="transaction-table">
+                <thead><tr><th>Username</th><th>Name</th><th>Email</th><th>Status</th><th>Actions</th></tr></thead>
+                <tbody>{filteredUsers.map((entry) => (
+                  <tr key={entry.id}>
+                    <td><strong>{entry.username}</strong></td><td>{entry.display_name}</td><td>{entry.email ?? '—'}</td><td>{entry.is_active ? 'Active' : 'Inactive'}</td>
+                    <td><div className="admin-row-actions">
+                      <button className="workflow-table-action" type="button" onClick={() => { setAssignmentUser(entry); setRoleCodes(''); setDepartmentIds('') }}>Assignments</button>
+                      <button className="workflow-table-action" type="button" onClick={() => setResetUser(entry)} disabled={entry.id === user?.id}>Reset password</button>
+                      <button className="workflow-table-action" type="button" onClick={() => activationMutation.mutate({ id: entry.id, active: !entry.is_active })} disabled={activationMutation.isPending || entry.id === user?.id}><UserRoundX size={14} />{entry.is_active ? 'Deactivate' : 'Activate'}</button>
+                    </div></td>
+                  </tr>
+                ))}</tbody>
+              </table></div>
+            ) : <PageState kind="empty" title="No users match this search" />}
           </section>
         </>
       )}
 
-      {catalogScreen && (
+      {catalogKind && !queryLoading && !queryError && (
         <>
-          {canEditCatalog && (
-            <form className="transaction-panel admin-form" onSubmit={submitCatalog}>
-              <div className="transaction-panel-heading">
-                <div>
-                  <span className="transaction-kicker">
-                    {catalogEditId ? 'EDIT REGISTER ENTRY' : 'NEW REGISTER ENTRY'}
-                  </span>
-                  <h2>
-                    {catalogEditId
-                      ? `Update ${catalogScreen.title.toLocaleLowerCase()}`
-                      : `Add ${catalogScreen.title.toLocaleLowerCase()}`}
-                  </h2>
-                </div>
-              </div>
-              <div className="admin-form-grid">
-                <label>
-                  <span>Code</span>
-                  <input
-                    required
-                    value={catalogForm.code}
-                    onChange={(event) =>
-                      setCatalogForm((form) => ({ ...form, code: event.target.value }))
-                    }
-                    placeholder={catalogForm.name ? catalogCode(catalogScreen.kind, catalogForm.name) : 'Enter a unique code'}
-                  />
-                </label>
-                <label>
-                  <span>Name</span>
-                  <input
-                    required
-                    value={catalogForm.name}
-                    onChange={(event) =>
-                      setCatalogForm((form) => ({ ...form, name: event.target.value }))
-                    }
-                  />
-                </label>
-                <label className="admin-form-grid__wide">
-                  <span>Description</span>
-                  <input
-                    value={catalogForm.description}
-                    onChange={(event) =>
-                      setCatalogForm((form) => ({
-                        ...form,
-                        description: event.target.value,
-                      }))
-                    }
-                  />
-                </label>
-                <label className="admin-checkbox">
-                  <input
-                    type="checkbox"
-                    checked={catalogForm.active}
-                    onChange={(event) =>
-                      setCatalogForm((form) => ({
-                        ...form,
-                        active: event.target.checked,
-                      }))
-                    }
-                  />
-                  <span>Active</span>
-                </label>
-              </div>
-              <div className="admin-form-actions">
-                {catalogEditId && (
-                  <button
-                    className="inventory-button inventory-button--secondary"
-                    type="button"
-                    onClick={() => {
-                      setCatalogEditId(undefined)
-                      setCatalogForm(emptyCatalogForm)
-                    }}
-                  >
-                    Cancel edit
-                  </button>
-                )}
-                <button className="inventory-button inventory-button--primary" type="submit">
-                  <Plus size={15} /> {catalogEditId ? 'Save entry' : 'Add entry'}
-                </button>
-              </div>
-            </form>
-          )}
-          <section className="transaction-panel">
-            <div className="transaction-panel-heading">
-              <div>
-                <span className="transaction-kicker">REGISTER</span>
-                <h2>{filteredCatalogRecords.length} entries</h2>
-              </div>
+          <form className="transaction-panel admin-form" onSubmit={submitCatalog}>
+            <div className="transaction-panel-heading"><div><span className="transaction-kicker">{editingCatalog ? 'EDIT CATALOG' : 'NEW CATALOG ENTRY'}</span><h2>{editingCatalog ? 'Update entry' : 'Create entry'}</h2></div></div>
+            <div className="admin-form-grid">
+              <label><span>Code</span><input required value={catalogForm.code} onChange={(event) => setCatalogForm((form) => ({ ...form, code: event.target.value }))} /></label>
+              <label><span>Name</span><input required value={catalogForm.name} onChange={(event) => setCatalogForm((form) => ({ ...form, name: event.target.value }))} /></label>
+              {(catalogKind === 'stores' || catalogKind === 'categories') && <label className="admin-form-grid__wide"><span>Description</span><input value={catalogForm.description} onChange={(event) => setCatalogForm((form) => ({ ...form, description: event.target.value }))} /></label>}
+              {catalogKind === 'units' && <label><span>Symbol</span><input value={catalogForm.symbol} onChange={(event) => setCatalogForm((form) => ({ ...form, symbol: event.target.value }))} /></label>}
+              {catalogKind === 'bin-locations' && <>
+                {!editingCatalog && <label><span>Store</span><select required value={catalogForm.storeId} onChange={(event) => setCatalogForm((form) => ({ ...form, storeId: event.target.value }))}><option value="">Select a store</option>{(storesQuery.data ?? []).map((store) => <option key={store.id} value={store.id}>{store.name}</option>)}</select></label>}
+                <label className="admin-checkbox"><input type="checkbox" checked={catalogForm.isQuarantine} onChange={(event) => setCatalogForm((form) => ({ ...form, isQuarantine: event.target.checked }))} /><span>Quarantine bin</span></label>
+              </>}
+              {catalogKind === 'bin-locations' && <label><span>Location name</span><input value={catalogForm.name} onChange={(event) => setCatalogForm((form) => ({ ...form, name: event.target.value }))} /></label>}
             </div>
-            {filteredCatalogRecords.length ? (
-              <div className="transaction-table-scroll">
-                <table className="transaction-table">
-                  <thead>
-                    <tr>
-                      <th>Code</th>
-                      <th>Name</th>
-                      <th>Description</th>
-                      <th>Status</th>
-                      <th>Actions</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {filteredCatalogRecords.map((record) => (
-                      <tr key={record.id}>
-                        <td><strong>{record.code}</strong></td>
-                        <td>{record.name}</td>
-                        <td>{record.description}</td>
-                        <td>{record.active ? 'Active' : 'Inactive'}</td>
-                        <td>
-                          <div className="admin-row-actions">
-                            <button
-                              className="workflow-table-action"
-                              type="button"
-                              disabled={!canEditCatalog}
-                              onClick={() => editCatalogRecord(record)}
-                            >
-                              <Pencil size={14} /> Edit
-                            </button>
-                            <button
-                              className="workflow-table-action"
-                              type="button"
-                              disabled={!canEditCatalog}
-                              onClick={() =>
-                                showResult(
-                                  saveCatalogRecord(catalogScreen.kind, {
-                                    ...record,
-                                    active: !record.active,
-                                  }),
-                                  record.active
-                                    ? 'Register entry deactivated.'
-                                    : 'Register entry activated.',
-                                )
-                              }
-                            >
-                              {record.active ? 'Deactivate' : 'Activate'}
-                            </button>
-                          </div>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            ) : (
-              <PageState kind="empty" title="No register entries match this search" />
-            )}
+            <div className="admin-form-actions">{editingCatalog && <button className="inventory-button inventory-button--secondary" type="button" onClick={() => { setEditingCatalog(null); setCatalogForm(emptyCatalogForm) }}>Cancel edit</button>}<button className="inventory-button inventory-button--primary" type="submit" disabled={catalogMutation.isPending}><Plus size={15} />{catalogMutation.isPending ? 'Saving…' : editingCatalog ? 'Save entry' : 'Create entry'}</button></div>
+          </form>
+          <section className="transaction-panel">
+            <div className="transaction-panel-heading"><div><span className="transaction-kicker">LIVE REGISTER</span><h2>{filteredCatalogs.length} entries</h2></div></div>
+            {filteredCatalogs.length ? (
+              <div className="transaction-table-scroll"><table className="transaction-table">
+                <thead><tr><th>Code</th><th>Name</th><th>{catalogKind === 'units' ? 'Symbol' : catalogKind === 'bin-locations' ? 'Store' : 'Description'}</th><th>Status</th><th>Actions</th></tr></thead>
+                <tbody>{filteredCatalogs.map((entry) => (
+                  <tr key={entry.id}><td><strong>{entry.code}</strong></td><td>{entry.name}</td><td>{entry.description || entry.symbol || (entry.is_quarantine ? 'Quarantine bin' : '—')}</td><td>{entry.is_active ? 'Active' : 'Inactive'}</td>
+                    <td><div className="admin-row-actions"><button className="workflow-table-action" type="button" onClick={() => editCatalog(entry)}>Edit</button><button className="workflow-table-action" type="button" onClick={() => toggleCatalogMutation.mutate({ record: entry, active: !entry.is_active })} disabled={toggleCatalogMutation.isPending}>{entry.is_active ? 'Deactivate' : 'Activate'}</button></div></td>
+                  </tr>
+                ))}</tbody>
+              </table></div>
+            ) : <PageState kind="empty" title="No catalog entries match this search" />}
           </section>
         </>
       )}
 
-      {location.pathname === '/roles' && (
-        <section className="admin-role-grid">
-          {adminRoleList.map((role) => (
-            <article className="transaction-panel admin-role-card" key={role}>
-              <span className="admin-role-card__icon">
-                <ShieldCheck size={18} />
-              </span>
-              <h2>{role}</h2>
-              <p>{roleDescriptions[role]}</p>
-              <strong>
-                {adminPermissionList.filter((entry) =>
-                  hasDemoPermission(role, entry.permission, permissionMatrix),
-                ).length}{' '}
-                permissions enabled
-              </strong>
-              <Link to="/permissions">Review permission matrix</Link>
-            </article>
-          ))}
-        </section>
-      )}
-
-      {location.pathname === '/permissions' && (
-        <section className="transaction-panel admin-permission-panel">
-          <div className="transaction-panel-heading">
-            <div>
-              <span className="transaction-kicker">ROLE PERMISSION MATRIX</span>
-              <h2>Illustrative role access</h2>
-              <p>Changes affect only this tab’s demo preview and navigation.</p>
-            </div>
-          </div>
-          <div className="transaction-table-scroll">
-            <table className="transaction-table">
-              <thead>
-                <tr>
-                  <th>Permission</th>
-                  <th>Area</th>
-                  {adminRoleList.map((role) => <th key={role}>{role}</th>)}
-                </tr>
-              </thead>
-              <tbody>
-                {adminPermissionList.map((entry) => (
-                  <tr key={entry.permission}>
-                    <td>{entry.label}</td>
-                    <td>{entry.group}</td>
-                    {adminRoleList.map((role) => (
-                      <td key={role}>
-                        <input
-                          aria-label={`${entry.label} for ${role}`}
-                          type="checkbox"
-                          checked={
-                            hasDemoPermission(
-                              role,
-                              entry.permission,
-                              permissionMatrix,
-                            )
-                          }
-                          disabled={
-                            !can('admin:permissions') ||
-                            role === 'System Administrator'
-                          }
-                          onChange={(event) =>
-                            permissionChanged(
-                              role,
-                              entry.permission,
-                              event.target.checked,
-                            )
-                          }
-                        />
-                      </td>
-                    ))}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </section>
-      )}
-
-      {location.pathname === '/settings' && (
-        <section className="admin-settings-list">
-          {settings.map((setting) => (
-            <article className="transaction-panel admin-setting" key={setting.id}>
-              <div>
-                <span>{setting.label}</span>
-                <p>{setting.description}</p>
-              </div>
-              <input
-                aria-label={setting.label}
-                value={settingValues[setting.id] ?? setting.value}
-                onChange={(event) =>
-                  setSettingValues((current) => ({
-                    ...current,
-                    [setting.id]: event.target.value,
-                  }))
-                }
-              />
-              <button
-                className="inventory-button inventory-button--secondary"
-                type="button"
-                disabled={!can('admin:settings')}
-                onClick={() => saveSetting(setting)}
-              >
-                Save
-              </button>
-            </article>
-          ))}
-        </section>
-      )}
-
-      {location.pathname === '/audit-logs' && (
+      {location.pathname === '/audit-logs' && !queryLoading && !queryError && (
         <section className="transaction-panel">
-          <div className="transaction-panel-heading">
-            <div>
-              <span className="transaction-kicker">ACTIVITY REGISTER</span>
-              <h2>{filteredAuditLogs.length} entries</h2>
-            </div>
-          </div>
+          <div className="transaction-panel-heading"><div><span className="transaction-kicker">LIVE AUDIT REGISTER</span><h2>{filteredAuditLogs.length} entries</h2></div><button className="inventory-button inventory-button--primary" type="button" onClick={() => exportMutation.mutate()} disabled={exportMutation.isPending || !user?.permissions.includes('audit_logs:export')}><Download size={15} />{exportMutation.isPending ? 'Exporting…' : 'Export CSV'}</button></div>
           {filteredAuditLogs.length ? (
-            <div className="transaction-table-scroll">
-              <table className="transaction-table">
-                <thead>
-                  <tr>
-                    <th>Date and time</th>
-                    <th>Actor</th>
-                    <th>Role</th>
-                    <th>Action</th>
-                    <th>Area</th>
-                    <th>Details</th>
-                    <th>Outcome</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {filteredAuditLogs.map((event) => (
-                    <tr key={event.id}>
-                      <td>{dateLabel(event.date)}</td>
-                      <td>{event.actor}</td>
-                      <td>{event.role}</td>
-                      <td>{event.action}</td>
-                      <td>{event.entity}</td>
-                      <td>{event.reference}</td>
-                      <td>{event.outcome}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          ) : (
-            <PageState kind="empty" title="No activity matches this search" />
-          )}
+            <div className="transaction-table-scroll"><table className="transaction-table">
+              <thead><tr><th>Date and time</th><th>Actor</th><th>Action</th><th>Module</th><th>Entity</th><th>Reference</th></tr></thead>
+              <tbody>{filteredAuditLogs.map((entry) => (
+                <tr key={entry.id}><td>{dateLabel(entry.created_at)}</td><td>{entry.actor_username ?? entry.actor_id ?? 'System'}</td><td>{entry.action}</td><td>{entry.module}</td><td>{entry.entity_type}</td><td>{entry.entity_id}</td></tr>
+              ))}</tbody>
+            </table></div>
+          ) : <PageState kind="empty" title="No activity matches this search" />}
         </section>
       )}
-
-      {location.pathname === '/backups' && (
-        <section className="transaction-panel">
-          <div className="transaction-panel-heading">
-            <div>
-              <span className="transaction-kicker">BACKUP HISTORY · SAMPLE</span>
-              <h2>{backups.length} records</h2>
-            </div>
-          </div>
-          {backups.length ? (
-            <div className="transaction-table-scroll">
-              <table className="transaction-table">
-                <thead>
-                  <tr>
-                    <th>Date and time</th>
-                    <th>Reference</th>
-                    <th>Type</th>
-                    <th>Initiated by</th>
-                    <th>Status</th>
-                    <th>Size</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {backups.map((backup) => (
-                    <tr key={backup.id}>
-                      <td>{dateLabel(backup.date)}</td>
-                      <td>{backup.reference}</td>
-                      <td>{backup.backupType}</td>
-                      <td>{backup.initiatedBy}</td>
-                      <td>{backup.status}</td>
-                      <td>{backup.size}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          ) : (
-            <PageState kind="empty" title="No backup history is available" />
-          )}
-        </section>
+      {location.pathname === '/settings' && !queryLoading && !queryError && (
+        <>
+          <form
+            className="transaction-panel admin-form"
+            onSubmit={(event) => {
+              event.preventDefault()
+              reorderFormulaMutation.mutate(
+                (reorderExpression ?? reorderFormulaQuery.data?.expression ?? '').trim() || null,
+              )
+            }}
+          >
+            <div className="transaction-panel-heading"><div><span className="transaction-kicker">REORDER FORMULA</span><h2>Suggested reorder quantity</h2></div></div>
+            <label><span>Expression</span><input value={reorderExpression ?? reorderFormulaQuery.data?.expression ?? ''} onChange={(event) => setReorderExpression(event.target.value)} placeholder="Leave blank to use backend default" /></label>
+            <div className="admin-form-actions"><button className="inventory-button inventory-button--primary" type="submit" disabled={reorderFormulaMutation.isPending}>{reorderFormulaMutation.isPending ? 'Saving…' : 'Save formula'}</button></div>
+          </form>
+          <form
+            className="transaction-panel admin-form"
+            onSubmit={(event) => {
+              event.preventDefault()
+              conventionsMutation.mutate({
+                part_number_pattern: (partNumberPattern ?? conventionsQuery.data?.part_number_pattern ?? '').trim() || null,
+                bin_location_pattern: (binLocationPattern ?? conventionsQuery.data?.bin_location_pattern ?? '').trim() || null,
+              })
+            }}
+          >
+            <div className="transaction-panel-heading"><div><span className="transaction-kicker">INVENTORY CONVENTIONS</span><h2>Identifier validation</h2></div></div>
+            <label><span>Part number pattern</span><input value={partNumberPattern ?? conventionsQuery.data?.part_number_pattern ?? ''} onChange={(event) => setPartNumberPattern(event.target.value)} /></label>
+            <label><span>Bin location pattern</span><input value={binLocationPattern ?? conventionsQuery.data?.bin_location_pattern ?? ''} onChange={(event) => setBinLocationPattern(event.target.value)} /></label>
+            <div className="admin-form-actions"><button className="inventory-button inventory-button--primary" type="submit" disabled={conventionsMutation.isPending}>{conventionsMutation.isPending ? 'Saving…' : 'Save conventions'}</button></div>
+          </form>
+        </>
       )}
     </div>
   )

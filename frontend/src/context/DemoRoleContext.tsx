@@ -1,13 +1,13 @@
 import { useCallback, useMemo, useState } from 'react'
 import type { ReactNode } from 'react'
+import { useAuth } from './useAuth'
 import {
-  canAccessDemoPath,
   defaultRolePermissions,
-  hasDemoPermission,
   type DemoPermission,
   type DemoRole,
 } from '../data/demoPermissions'
 import { DemoRoleContext } from './DemoRoleContextValue'
+import { usePermissions } from './usePermissions'
 
 function copyDefaultPermissions(): Record<DemoRole, DemoPermission[]> {
   return {
@@ -22,7 +22,30 @@ function copyDefaultPermissions(): Record<DemoRole, DemoPermission[]> {
 }
 
 export function DemoRoleProvider({ children }: { children: ReactNode }) {
-  const [role, setRole] = useState<DemoRole>('System Administrator')
+  const { user } = useAuth()
+  const { can, canAccessPath } = usePermissions()
+  const role = useMemo(() => {
+    const roleByCode: Record<string, DemoRole> = {
+      stores: 'Stores',
+      procurement: 'Procurement',
+      finance: 'Finance',
+      department_user: 'Department User',
+      system_administrator: 'System Administrator',
+    }
+    const assignedRoles = new Set(
+      user?.role_codes.map((roleCode) => roleByCode[roleCode]).filter(Boolean),
+    )
+    return (
+      ([
+        'System Administrator',
+        'Stores',
+        'Procurement',
+        'Finance',
+        'Department User',
+      ] as const).find((assignedRole) => assignedRoles.has(assignedRole)) ??
+      'Department User'
+    )
+  }, [user])
   const [permissionMatrix, setPermissionMatrix] =
     useState<Record<DemoRole, DemoPermission[]>>(copyDefaultPermissions)
   const updateRolePermission = useCallback(
@@ -31,10 +54,10 @@ export function DemoRoleProvider({ children }: { children: ReactNode }) {
       permission: DemoPermission,
       enabled: boolean,
     ) => {
-      if (role !== 'System Administrator') {
+      if (!user?.permissions.includes('permissions:manage')) {
         return {
           ok: false as const,
-          error: 'Switch to the System Administrator demo role to edit permissions.',
+          error: 'Your account does not have permission to edit role permissions.',
         }
       }
       setPermissionMatrix((current) => {
@@ -50,23 +73,17 @@ export function DemoRoleProvider({ children }: { children: ReactNode }) {
       })
       return { ok: true as const }
     },
-    [role],
-  )
-  const canAccessPath = useCallback(
-    (pathname: string) => canAccessDemoPath(role, pathname, permissionMatrix),
-    [role, permissionMatrix],
+    [user],
   )
   const value = useMemo(
     () => ({
       role,
-      setRole,
-      can: (permission: DemoPermission) =>
-        hasDemoPermission(role, permission, permissionMatrix),
+      can,
       canAccessPath,
       permissionMatrix,
       updateRolePermission,
     }),
-    [role, permissionMatrix, canAccessPath, updateRolePermission],
+    [role, can, canAccessPath, permissionMatrix, updateRolePermission],
   )
 
   return (

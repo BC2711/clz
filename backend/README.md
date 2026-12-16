@@ -4,7 +4,8 @@ FastAPI backend for the CLZ Integrated Stores Management System. The initial
 database schema is split into domain model packages and includes a permanent
 stock movement ledger. Authentication and role-based authorization are implemented for identity,
 inventory, receiving, requisition, approval, and issuing endpoints. Other
-operational domains are being added incrementally.
+operational domains include procurement, stock controls, reporting, audit logs,
+and database-backed notifications.
 
 ## Requirements
 
@@ -19,7 +20,7 @@ the project and development dependencies:
 ```powershell
 py -3.12 -m venv .venv
 .\.venv\Scripts\Activate.ps1
-python -m pip install -e ".[dev]"
+python -m pip install -r requirements.txt
 Copy-Item .env.example .env
 ```
 
@@ -43,6 +44,10 @@ Start the API with:
 uvicorn app.main:app --reload
 ```
 
+For local React development, set `CORS_ORIGINS=["http://localhost:5173"]` in
+`backend/.env` (the example configuration already allows Vite's default
+origin). Keep the list restricted to trusted frontend origins.
+
 Interactive OpenAPI documentation is available at `/docs`; the schema is at
 `/openapi.json`.
 
@@ -53,9 +58,14 @@ Interactive OpenAPI documentation is available at `/docs`; the schema is at
   with the standard error shape when the database is unavailable or not
   configured.
 
+API errors use the `{"error": {"code", "message", "details"}}` envelope.
+Request validation failures return `422` with code `VALIDATION_ERROR`;
+OpenAPI documents the shared authentication and validation error schemas.
+
 ## Authentication and authorization
 
-- `POST /api/v1/auth/login` issues a signed bearer token.
+- `POST /api/v1/auth/login` accepts a username or registered email address and
+  issues a signed bearer token.
 - `GET /api/v1/auth/me` returns the authenticated user's roles, permissions,
   and assigned department IDs.
 - `POST /api/v1/auth/change-password` changes the current user's password.
@@ -172,6 +182,81 @@ lot-level tracking is designed.
   eligible for receiving. Until confirmed, the API validates supplier/PO/item
   relationships and ordered quantities but does not impose a PO-status policy.
 
+## Procurement APIs
+
+- `/api/v1/suppliers` supports supplier creation, search/list, detail, update,
+  soft deactivation, audit history, and paginated supplier transaction history.
+- `/api/v1/purchase-requests` supports draft creation, item addition, submit,
+  request listing/detail, approval history, and audit history. Submitting a
+  purchase request moves it to `Pending Finance Approval`; Finance decisions
+  use `/purchase-requests/{id}/finance-decision` and the separate
+  `expenditure_requests:review` permission. This workflow does not use or
+  change departmental stock requisition approvals.
+- `/api/v1/purchase-requests/{id}/quotations` records supplier quotations and
+  links quote lines to request lines.
+- `/api/v1/purchase-orders` supports draft creation, item addition, placement,
+  detail/history, outstanding-order tracking, and purchasing commitments.
+  Placement is rejected unless the linked purchase request is Finance
+  approved, and placed quantities cannot exceed the approved request lines.
+
+## Returns, transfers, quarantine, and disposal
+
+- `/api/v1/stock-returns` records department, responsible authenticated user,
+  return date, condition, item quantities, and remarks. Confirmation accepts a
+  quantity per return line and posts only accepted quantities to the immutable
+  ledger. Linked returns cannot exceed the original issued quantity.
+- `/api/v1/stock-transfers` creates a draft and confirms it by posting paired
+  source-out and destination-in ledger rows in one database transaction.
+  Confirmation rechecks source balances and rejects same-location transfers.
+- Mark approved quarantine destinations with `is_quarantine: true` when
+  creating or updating an inventory bin location. `/api/v1/quarantine-records`
+  transfers stock from its source to that bin, records a reason type, condition,
+  inspection findings, and recommendation, and links the transfer ledger.
+  Stock in quarantine bins is excluded from issuing and cannot be changed back
+  to a regular bin while undisposed quarantine quantity remains.
+- `/api/v1/disposal-requests` reserves quarantined quantities, records a request
+  and its reason, and requires inspection/recommendation before approval.
+  System Administrators have the initial `disposals:approve` grant; Stores can
+  prepare and complete approved requests. Completion updates the quarantine
+  quantity and posts negative disposal movements atomically. Disposal never
+  deletes an item or its ledger history.
+- Returns, transfers, quarantine moves, and disposals expose document history;
+  transfer, return, and disposal documents also expose their ledger movements.
+  All create, confirm, inspection, approval, and completion actions are audited.
+
+## Reporting, audit logs, and notifications
+
+- `GET /api/v1/reports/{report_name}` exposes `current-stock`,
+  `departmental-stock`, `stock-movements`, `goods-received`, `stock-issuing`,
+  `outstanding-requisitions`, `approved-rejected-requisitions`, `low-stock`,
+  `stocktake-variance`, `expired-damaged-stock`, `disposals`, and
+  `user-activity`.
+- Reports return JSON by default. Set `format=csv`, `format=xlsx`, or
+  `format=pdf` for downloads (CSV uses UTF-8 with a BOM). ReportLab and
+  OpenPyXL are installed as backend dependencies. Applicable filters are
+  `start_date`, `end_date`, `category_id`, `department_id`, `store_id`,
+  `item_id`, and `transaction_type`; unsupported filters for a report return
+  `422`. Results support `offset` and `limit` (default 10,000, maximum
+  50,000); JSON includes the total matching row count.
+- The departmental stock report is based on posted stock issues less accepted
+  returns in the selected date range. It reports net movement, not the
+  department's physical on-hand balance, which the current data model does not
+  track.
+- `GET /api/v1/audit-logs` is read-only and filterable by date, actor, module,
+  action, and record reference. CSV export requires `audit_logs:export`;
+  ordinary API routes do not permit updating or deleting audit events.
+  Records include the actor, action/module, polymorphic record reference,
+  before/after values, remote address, and request method/path, request ID, and
+  user agent when the event came through an API request.
+- `GET /api/v1/notifications` lists the authenticated user's notifications;
+  `unread_only=true` filters to unread entries. `PATCH
+  /api/v1/notifications/{notification_id}/read` marks an entry read and enforces
+  user ownership. Requisition and approval notifications are created in the
+  same database transaction as their audit event. Low-stock, expiring-item,
+  pending Finance approval, and stocktake discrepancy alerts are refreshed
+  from local database state when a user opens the notification list. No
+  internet-connected notification provider is required.
+
 ## Database schema and migrations
 
 The initial schema and its Mermaid entity relationship diagram are documented
@@ -210,16 +295,16 @@ Stock balance rows are maintained by PostgreSQL triggers when immutable
 `stock_transactions` are inserted. Posting code must set the source document's
 `posted_at` and insert its ledger rows within the same SQLAlchemy transaction.
 
-## Planned module boundaries
+## Module boundaries
 
 Authentication and authorization, users, and department-scoped reads belong
 to identity; inventory, categories, units, stores, and bin locations to
-inventory/catalog; receiving,
-requisitions, approvals, issuing, returns, transfers, stocktakes, adjustments,
-quarantine, and disposal to stock operations; suppliers, purchase requests,
-and purchase orders to procurement; reports to reporting; and notifications,
-audit logs, and system settings to platform services. Each implemented domain
-will own its router, schemas, service, repository, and models as needed.
+inventory/catalog; receiving, requisitions, approvals, issuing, returns,
+transfers, stocktakes, adjustments, quarantine, and disposal to stock
+operations; suppliers, purchase requests, and purchase orders to procurement;
+reports to reporting; and notifications, audit logs, and system settings to
+platform services. Each implemented domain owns its router, schemas, service,
+and models as needed.
 
 Department users can only read department information for departments assigned
 to their account. Requisition access helpers also enforce requester ownership for department

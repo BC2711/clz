@@ -1,17 +1,28 @@
 import { useMemo, useState } from 'react'
 import { ArrowDownToLine, Search, X } from 'lucide-react'
+import { useQuery } from '@tanstack/react-query'
+import { Link } from 'react-router-dom'
 import { PageState } from '../../components/ui/PageState'
-import { useDemoRole } from '../../context/useDemoRole'
-import { useInventory } from '../../context/useInventory'
-import { inventoryCategories, inventoryStores } from '../../data/mockInventory'
+import { usePermissions } from '../../context/usePermissions'
+import type { InventoryItem } from '../../data/mockInventory'
+import {
+  getAllReplenishmentReport,
+  getAllStockBalances,
+  getAllLowStockItems,
+  getInventoryCategories,
+  getInventoryStores,
+  getInventoryUnits,
+} from '../../services/api/inventory'
+import { mapInventoryListEntry } from '../../services/api/inventoryMapper'
 
 function csvCell(value: string | number): string {
   return `"${String(value).replace(/"/g, '""')}"`
 }
 
 function saveReport(
-  rows: ReturnType<typeof useInventory>['items'],
+  rows: InventoryItem[],
   reportDate: string,
+  suggestedQuantities: Map<string, number>,
 ) {
   const headers = [
     'Report date',
@@ -21,7 +32,7 @@ function saveReport(
     'Bin location',
     'Current quantity',
     'Minimum level',
-    'Suggested reorder quantity (not configured)',
+    'Suggested reorder quantity',
     'Supplier',
     'Store',
   ]
@@ -33,7 +44,7 @@ function saveReport(
     item.binLocation,
     item.currentQuantity,
     item.minimumLevel,
-    '',
+    suggestedQuantities.get(item.id) ?? '',
     item.supplier ?? '',
     item.store,
   ])
@@ -54,15 +65,88 @@ function saveReport(
 }
 
 export function LowStockPage() {
-  const { items } = useInventory()
-  const { can } = useDemoRole()
+  const { hasPermission, hasAnyPermission } = usePermissions()
+  const canExport = hasAnyPermission(['low_stock:read', 'stock_reports:read'])
+  const canCreatePurchaseRequest = hasPermission('purchase_requests:manage')
+  const canReadCatalogs =
+    hasPermission('inventory:read') || hasPermission('inventory:search')
+  const canReadBalances = hasPermission('inventory:read')
   const [search, setSearch] = useState('')
   const [category, setCategory] = useState('')
   const [store, setStore] = useState('')
-  const [reportDate, setReportDate] = useState('2026-12-09')
-  const lowStockItems = useMemo(
-    () => items.filter((item) => item.currentQuantity <= item.minimumLevel),
-    [items],
+  const [reportDate, setReportDate] = useState(() => new Date().toISOString().slice(0, 10))
+  const itemsQuery = useQuery({
+    queryKey: ['inventory', 'low-stock', store],
+    queryFn: ({ signal }) => getAllLowStockItems(store || undefined, signal),
+  })
+  const replenishmentQuery = useQuery({
+    queryKey: ['inventory', 'replenishment', store],
+    queryFn: ({ signal }) =>
+      getAllReplenishmentReport({ store_id: store || undefined }, signal),
+  })
+  const categoriesQuery = useQuery({
+    queryKey: ['inventory', 'categories'],
+    queryFn: ({ signal }) => getInventoryCategories(false, signal),
+    enabled: canReadCatalogs,
+  })
+  const storesQuery = useQuery({
+    queryKey: ['inventory', 'stores'],
+    queryFn: ({ signal }) => getInventoryStores(false, signal),
+    enabled: canReadCatalogs,
+  })
+  const unitsQuery = useQuery({
+    queryKey: ['inventory', 'units'],
+    queryFn: ({ signal }) => getInventoryUnits(false, signal),
+    enabled: canReadCatalogs,
+  })
+  const balancesQuery = useQuery({
+    queryKey: ['inventory', 'balances', 'all', store],
+    queryFn: ({ signal }) => getAllStockBalances(signal, store || undefined),
+    enabled: canReadBalances && Boolean(itemsQuery.data?.length),
+  })
+  const categories = useMemo(
+    () => categoriesQuery.data ?? [],
+    [categoriesQuery.data],
+  )
+  const stores = useMemo(() => storesQuery.data ?? [], [storesQuery.data])
+  const units = useMemo(() => unitsQuery.data ?? [], [unitsQuery.data])
+  const items = useMemo(
+    () =>
+      (itemsQuery.data ?? []).map((entry) =>
+        mapInventoryListEntry(entry, {
+          categories,
+          units,
+          stores,
+          balances: canReadBalances ? balancesQuery.data : undefined,
+        }),
+      ),
+    [
+      itemsQuery.data,
+      categories,
+      units,
+      stores,
+      canReadBalances,
+      balancesQuery.data,
+    ],
+  )
+  const categoryOptions = categories.map((record) => ({
+    id: record.id,
+    label: record.name,
+  }))
+  const storeOptions = stores.map((record) => ({
+    id: record.id,
+    label: record.name,
+  }))
+  const lowStockItems = items
+  const suggestedQuantities = useMemo(
+    () =>
+      new Map(
+        (replenishmentQuery.data?.items ?? []).map((entry) => [
+          entry.item_id,
+          Number(entry.suggested_reorder_quantity),
+        ]),
+      ),
+    [replenishmentQuery.data],
   )
   const filteredItems = useMemo(() => {
     const query = search.trim().toLocaleLowerCase()
@@ -72,18 +156,40 @@ export function LowStockPage() {
         item.partNumber.toLocaleLowerCase().includes(query) ||
         item.description.toLocaleLowerCase().includes(query) ||
         item.supplier?.toLocaleLowerCase().includes(query)
-      return (
-        matchesSearch &&
-        (!category || item.category === category) &&
-        (!store || item.store === store)
-      )
+      return matchesSearch && (!category || item.categoryId === category)
     })
-  }, [lowStockItems, search, category, store])
+  }, [lowStockItems, search, category])
 
   const clearFilters = () => {
     setSearch('')
     setCategory('')
     setStore('')
+  }
+
+  if (
+    itemsQuery.isPending ||
+    replenishmentQuery.isPending ||
+    (canReadCatalogs &&
+      (categoriesQuery.isPending || storesQuery.isPending || unitsQuery.isPending)) ||
+    (canReadBalances && Boolean(itemsQuery.data?.length) && balancesQuery.isPending)
+  ) {
+    return <PageState kind="loading" title="Loading low-stock report" />
+  }
+  const loadError =
+    itemsQuery.error ??
+    replenishmentQuery.error ??
+    (canReadCatalogs
+      ? categoriesQuery.error ?? storesQuery.error ?? unitsQuery.error
+      : null) ??
+    (canReadBalances ? balancesQuery.error : null)
+  if (loadError) {
+    return (
+      <PageState
+        kind="error"
+        title="Low-stock report could not be loaded"
+        description={loadError instanceof Error ? loadError.message : 'The inventory request failed.'}
+      />
+    )
   }
 
   return (
@@ -94,11 +200,11 @@ export function LowStockPage() {
           <h1>Low stock report</h1>
           <p>Items with a recorded balance at or below their minimum stock level.</p>
         </div>
-        {can('lowStock:export') && (
+        {canExport && (
           <button
             className="inventory-button inventory-button--secondary"
             type="button"
-            onClick={() => saveReport(filteredItems, reportDate)}
+            onClick={() => saveReport(filteredItems, reportDate, suggestedQuantities)}
           >
             <ArrowDownToLine size={15} /> Export report
           </button>
@@ -106,8 +212,8 @@ export function LowStockPage() {
       </div>
       <PageState
         kind="success"
-        title="Reorder quantities are not calculated"
-        description="CLZ has not confirmed a replenishment formula. Suggested reorder quantity is intentionally blank; review quantities using approved policy outside this demo."
+        title="Reorder quantities use the backend formula"
+        description={`Current formula: ${replenishmentQuery.data?.formula || 'not configured'}`}
       />
       <div className="low-stock-report-meta transaction-panel">
         <div>
@@ -123,7 +229,7 @@ export function LowStockPage() {
           <span>Qualifying items</span>
           <strong>{filteredItems.length}</strong>
         </div>
-        <small>Demo inventory · report date is selected by the user</small>
+        <small>Live inventory balances · report date is selected by the user</small>
       </div>
       <section className="low-stock-filters transaction-panel" aria-label="Low stock filters">
         <label className="low-stock-search">
@@ -141,20 +247,28 @@ export function LowStockPage() {
             </button>
           )}
         </label>
-        <label className="low-stock-filter">
-          <span>Category</span>
-          <select value={category} onChange={(event) => setCategory(event.target.value)}>
-            <option value="">All categories</option>
-            {inventoryCategories.map((value) => <option key={value}>{value}</option>)}
-          </select>
-        </label>
-        <label className="low-stock-filter">
-          <span>Store</span>
-          <select value={store} onChange={(event) => setStore(event.target.value)}>
-            <option value="">All stores</option>
-            {inventoryStores.map((value) => <option key={value}>{value}</option>)}
-          </select>
-        </label>
+        {canReadCatalogs && (
+          <>
+            <label className="low-stock-filter">
+              <span>Category</span>
+              <select value={category} onChange={(event) => setCategory(event.target.value)}>
+                <option value="">All categories</option>
+                {categoryOptions.map((option) => (
+                  <option value={option.id} key={option.id}>{option.label}</option>
+                ))}
+              </select>
+            </label>
+            <label className="low-stock-filter">
+              <span>Store</span>
+              <select value={store} onChange={(event) => setStore(event.target.value)}>
+                <option value="">All stores</option>
+                {storeOptions.map((option) => (
+                  <option value={option.id} key={option.id}>{option.label}</option>
+                ))}
+              </select>
+            </label>
+          </>
+        )}
         {(search || category || store) && (
           <button className="inventory-clear-filters" type="button" onClick={clearFilters}>
             Clear filters
@@ -166,7 +280,7 @@ export function LowStockPage() {
           <div>
             <span className="transaction-kicker">REPLENISHMENT REPORT</span>
             <h2>Items at or below minimum</h2>
-            <p>{filteredItems.length} of {lowStockItems.length} qualifying items · suggested quantities not configured</p>
+            <p>{filteredItems.length} of {lowStockItems.length} qualifying items · API-generated reorder suggestions</p>
           </div>
         </div>
         {filteredItems.length > 0 ? (
@@ -183,6 +297,7 @@ export function LowStockPage() {
                   <th scope="col">SUGGESTED REORDER QTY</th>
                   <th scope="col">SUPPLIER</th>
                   <th scope="col">REPORT DATE</th>
+                  {canCreatePurchaseRequest && <th scope="col">ACTION</th>}
                 </tr>
               </thead>
               <tbody>
@@ -194,9 +309,12 @@ export function LowStockPage() {
                     <td>{item.binLocation}</td>
                     <td className="low-stock-quantity">{item.currentQuantity} {item.unit}</td>
                     <td>{item.minimumLevel} {item.unit}</td>
-                    <td><span className="low-stock-unset">Not set</span><small>Policy not configured</small></td>
+                    <td>{suggestedQuantities.has(item.id) ? `${suggestedQuantities.get(item.id)} ${item.unit}` : '—'}</td>
                     <td>{item.supplier ?? 'Not recorded'}</td>
                     <td>{reportDate || '—'}</td>
+                    {canCreatePurchaseRequest && (
+                      <td><Link className="workflow-table-action" to={`/purchase-requests/new?itemId=${encodeURIComponent(item.id)}`}>Create purchase request</Link></td>
+                    )}
                   </tr>
                 ))}
               </tbody>
@@ -206,7 +324,7 @@ export function LowStockPage() {
           <PageState
             kind={lowStockItems.length ? 'empty' : 'success'}
             title={lowStockItems.length ? 'No matching items' : 'No items at or below minimum'}
-            description={lowStockItems.length ? 'Try another search or clear the selected filters.' : 'Current demo stock balances are above their minimum levels.'}
+            description={lowStockItems.length ? 'Try another search or clear the selected filters.' : 'Current stock balances are above their minimum levels.'}
           />
         )}
       </section>
