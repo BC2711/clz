@@ -75,12 +75,18 @@ class FuelPump(AuditedEntity):
         UniqueConstraint("code", name="fuel_pump_code"),
         CheckConstraint("length(trim(code)) > 0", name="code_nonempty"),
         CheckConstraint(
+            "serial_number IS NULL OR length(trim(serial_number)) > 0", name="serial_nonempty"
+        ),
+        CheckConstraint("meter_version >= 0", name="meter_version_nonnegative"),
+        CheckConstraint(
             "meter_type IN ('unknown', 'cumulative', 'resettable')", name="meter_type_valid"
         ),
     )
 
     code: Mapped[str] = mapped_column(String(100), nullable=False)
+    serial_number: Mapped[str | None] = mapped_column(String(150))
     meter_type: Mapped[str] = mapped_column(String(20), nullable=False, server_default="unknown")
+    meter_version: Mapped[int] = mapped_column(nullable=False, server_default="0")
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="true")
     notes: Mapped[str | None] = mapped_column(Text)
 
@@ -291,6 +297,12 @@ class FuelMeterReading(ImmutableAuditedEntity):
             ondelete="RESTRICT",
         ),
         CheckConstraint("reading >= 0", name="reading_nonnegative"),
+        CheckConstraint(
+            "meter_type_snapshot IN ('unknown', 'cumulative', 'resettable')",
+            name="meter_type_snapshot_valid",
+        ),
+        CheckConstraint("meter_version >= 0", name="meter_version_nonnegative"),
+        CheckConstraint("delta_litres IS NULL OR delta_litres >= 0", name="delta_nonnegative"),
         CheckConstraint("reading_type IN ('opening', 'closing', 'reset')", name="type_valid"),
         CheckConstraint(
             "reading_type != 'reset' OR (reason IS NOT NULL AND length(trim(reason)) > 0)",
@@ -305,6 +317,11 @@ class FuelMeterReading(ImmutableAuditedEntity):
     issue_line_id: Mapped[uuid.UUID | None] = mapped_column(index=True)
     reading_type: Mapped[str] = mapped_column(String(20), nullable=False)
     reading: Mapped[Decimal] = mapped_column(Numeric(20, 6), nullable=False)
+    meter_type_snapshot: Mapped[str] = mapped_column(
+        String(20), nullable=False, server_default="unknown"
+    )
+    meter_version: Mapped[int] = mapped_column(nullable=False, server_default="0")
+    delta_litres: Mapped[Decimal | None] = mapped_column(Numeric(20, 6))
     read_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     recorded_by_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("users.id", ondelete="RESTRICT"), nullable=False, index=True

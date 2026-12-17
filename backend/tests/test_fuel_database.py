@@ -12,13 +12,19 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
 
+from app.db.models import Base
 from app.modules.fuel.models import (
     FuelAdjustment,
+    FuelAsset,
+    FuelIssue,
+    FuelIssueLine,
+    FuelMeterReading,
     FuelPump,
     FuelPumpAssignment,
     FuelReceipt,
     FuelReceiptLine,
     FuelReconciliation,
+    FuelRequest,
     FuelReversal,
     FuelStockMovement,
     FuelStorageUnit,
@@ -29,7 +35,7 @@ from app.modules.fuel.schemas import (
     FuelPumpAssignmentCreate,
     FuelStorageUnitCreate,
 )
-from app.modules.identity.models import User
+from app.modules.identity.models import Department, Permission, Role, RolePermission, User
 
 
 def test_fuel_schemas_validate_unknowns_and_manual_readings() -> None:
@@ -55,6 +61,7 @@ def test_fuel_schemas_validate_unknowns_and_manual_readings() -> None:
 
 @pytest.fixture
 def pg_engine():
+    assert "purchase_orders" in Base.metadata.tables
     url = os.environ.get("FUEL_TEST_DATABASE_URL")
     if not url:
         pytest.skip("Set FUEL_TEST_DATABASE_URL to an isolated migrated test database.")
@@ -232,6 +239,25 @@ def test_postgres_assignment_intervals_cannot_overlap(pg_engine) -> None:
                 )
             )
             session.flush()
+        with pytest.raises(DBAPIError, match="cannot be deleted"), session.begin_nested():
+            session.delete(assignment)
+            session.flush()
+        petrol = session.scalar(select(FuelType).where(FuelType.code == "petrol"))
+        assert petrol is not None
+        petrol_unit = FuelStorageUnit(
+            code=uuid.uuid4().hex, fuel_type_id=petrol.id, location="Test"
+        )
+        session.add(petrol_unit)
+        session.flush()
+        with pytest.raises(DBAPIError, match="different fuel types"), session.begin_nested():
+            session.add(
+                FuelPumpAssignment(
+                    pump_id=pump.id,
+                    storage_unit_id=petrol_unit.id,
+                    starts_at=start + timedelta(hours=1),
+                )
+            )
+            session.flush()
         session.add(
             FuelPumpAssignment(
                 pump_id=pump.id,
@@ -240,6 +266,219 @@ def test_postgres_assignment_intervals_cannot_overlap(pg_engine) -> None:
             )
         )
         session.flush()
+
+
+def test_postgres_issue_requires_active_equipment_and_matching_meter_readings(pg_engine) -> None:
+    with Session(pg_engine) as session, session.begin():
+        user, storage = _setup_storage(session)
+        _receipt(session, user, storage, "20")
+        now = datetime.now(UTC)
+        pump = FuelPump(code=uuid.uuid4().hex, meter_type="cumulative", is_active=False)
+        department = Department(code=uuid.uuid4().hex, name="Test")
+        session.add_all([pump, department])
+        session.flush()
+        asset = FuelAsset(code=uuid.uuid4().hex, name="Vehicle", asset_type="vehicle")
+        assignment = FuelPumpAssignment(
+            pump_id=pump.id,
+            storage_unit_id=storage.id,
+            starts_at=now - timedelta(hours=1),
+        )
+        session.add_all([asset, assignment])
+        session.flush()
+        request = FuelRequest(
+            reference=uuid.uuid4().hex,
+            department_id=department.id,
+            asset_id=asset.id,
+            fuel_type_id=storage.fuel_type_id,
+            requested_by_id=user.id,
+            litres_requested=Decimal("3"),
+            destination="Depot",
+            purpose="Test",
+            required_date=now.date(),
+            status="approved",
+            decided_by_id=user.id,
+            decided_at=now,
+        )
+        session.add(request)
+        session.flush()
+        issue = FuelIssue(reference=uuid.uuid4().hex, request_id=request.id)
+        session.add(issue)
+        session.flush()
+        line = FuelIssueLine(
+            issue_id=issue.id,
+            storage_unit_id=storage.id,
+            pump_assignment_id=assignment.id,
+            line_number=1,
+            litres=Decimal("3"),
+            measurement_method="meter",
+            recorded_by_id=user.id,
+        )
+        session.add(line)
+        session.flush()
+        issue.status = "posted"
+        issue.issued_at = now
+        issue.issued_by_id = user.id
+        issue.posted_at = now
+        session.flush()
+
+        def movement() -> FuelStockMovement:
+            return FuelStockMovement(
+                storage_unit_id=storage.id,
+                issue_line_id=line.id,
+                litres_delta=Decimal("-3"),
+                created_by_id=user.id,
+            )
+
+        with pytest.raises(DBAPIError, match="Pump is inactive"), session.begin_nested():
+            session.add(movement())
+            session.flush()
+        pump.is_active = True
+        session.flush()
+        with pytest.raises(DBAPIError, match="meter readings do not match"), session.begin_nested():
+            session.add(movement())
+            session.flush()
+        session.add_all(
+            [
+                FuelMeterReading(
+                    pump_assignment_id=assignment.id,
+                    issue_line_id=line.id,
+                    reading_type="opening",
+                    reading=Decimal("100"),
+                    read_at=now - timedelta(minutes=2),
+                    recorded_by_id=user.id,
+                    meter_type_snapshot="cumulative",
+                    meter_version=0,
+                ),
+                FuelMeterReading(
+                    pump_assignment_id=assignment.id,
+                    issue_line_id=line.id,
+                    reading_type="closing",
+                    reading=Decimal("103"),
+                    read_at=now - timedelta(minutes=1),
+                    recorded_by_id=user.id,
+                    meter_type_snapshot="cumulative",
+                    meter_version=0,
+                    delta_litres=Decimal("3"),
+                ),
+            ]
+        )
+        session.flush()
+        with pytest.raises(DBAPIError, match="meter readings do not match"), session.begin_nested():
+            session.add(
+                FuelMeterReading(
+                    pump_assignment_id=assignment.id,
+                    reading_type="reset",
+                    reading=Decimal("101"),
+                    read_at=now - timedelta(seconds=90),
+                    recorded_by_id=user.id,
+                    reason="Meter replaced",
+                    meter_type_snapshot="cumulative",
+                    meter_version=0,
+                )
+            )
+            session.flush()
+            session.add(movement())
+            session.flush()
+        session.add(movement())
+        session.flush()
+        petrol = session.scalar(select(FuelType).where(FuelType.code == "petrol"))
+        assert petrol is not None
+        petrol_request = FuelRequest(
+            reference=uuid.uuid4().hex,
+            department_id=department.id,
+            asset_id=asset.id,
+            fuel_type_id=petrol.id,
+            requested_by_id=user.id,
+            litres_requested=1,
+            destination="Depot",
+            purpose="Test",
+            required_date=now.date(),
+            status="approved",
+            decided_by_id=user.id,
+            decided_at=now,
+        )
+        session.add(petrol_request)
+        session.flush()
+        petrol_issue = FuelIssue(reference=uuid.uuid4().hex, request_id=petrol_request.id)
+        session.add(petrol_issue)
+        session.flush()
+        incompatible_line = FuelIssueLine(
+            issue_id=petrol_issue.id,
+            storage_unit_id=storage.id,
+            line_number=1,
+            litres=1,
+            measurement_method="manual",
+            manual_reason="Manual issue",
+            recorded_by_id=user.id,
+        )
+        session.add(incompatible_line)
+        session.flush()
+        petrol_issue.status = "posted"
+        petrol_issue.issued_at = now
+        petrol_issue.issued_by_id = user.id
+        petrol_issue.posted_at = now
+        session.flush()
+        with pytest.raises(DBAPIError, match="does not match"), session.begin_nested():
+            session.add(
+                FuelStockMovement(
+                    storage_unit_id=storage.id,
+                    issue_line_id=incompatible_line.id,
+                    litres_delta=Decimal("-1"),
+                    created_by_id=user.id,
+                )
+            )
+            session.flush()
+
+
+def test_postgres_fuel_permissions_are_seeded(pg_engine) -> None:
+    with Session(pg_engine) as session:
+        rows = session.execute(
+            select(Role.code, Permission.code)
+            .join(RolePermission, RolePermission.role_id == Role.id)
+            .join(Permission, Permission.id == RolePermission.permission_id)
+            .where(Permission.code.in_(["fuel:read", "fuel:manage"]))
+        )
+        assert set(rows) >= {
+            ("stores", "fuel:read"),
+            ("stores", "fuel:manage"),
+            ("system_administrator", "fuel:read"),
+            ("system_administrator", "fuel:manage"),
+        }
+
+
+def test_postgres_receipts_cannot_mix_fuel_types(pg_engine) -> None:
+    with Session(pg_engine) as session, session.begin():
+        user, diesel = _setup_storage(session)
+        petrol = session.scalar(select(FuelType).where(FuelType.code == "petrol"))
+        assert petrol is not None
+        petrol_unit = FuelStorageUnit(
+            code=uuid.uuid4().hex, fuel_type_id=petrol.id, location="Test"
+        )
+        receipt = FuelReceipt(
+            reference=uuid.uuid4().hex, received_by_id=user.id, received_at=datetime.now(UTC)
+        )
+        session.add_all([petrol_unit, receipt])
+        session.flush()
+        session.add(
+            FuelReceiptLine(
+                receipt_id=receipt.id, storage_unit_id=diesel.id, line_number=1, litres=3
+            )
+        )
+        session.flush()
+        with pytest.raises(DBAPIError, match="cannot mix fuel types"), session.begin_nested():
+            session.add(
+                FuelReceiptLine(
+                    receipt_id=receipt.id,
+                    storage_unit_id=petrol_unit.id,
+                    line_number=2,
+                    litres=3,
+                )
+            )
+            session.flush()
+        with pytest.raises(DBAPIError, match="cannot change after an allocation"):
+            with session.begin_nested():
+                diesel.fuel_type_id = petrol.id
+                session.flush()
 
 
 def test_postgres_seed_and_verified_capacity(pg_engine) -> None:

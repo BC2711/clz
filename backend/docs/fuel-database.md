@@ -51,19 +51,47 @@ exactly negate the original. Finalized source documents and posted lines are
 protected. Meter readings are immutable.
 Reconciliation measurements are also immutable; record a new count to correct one.
 
-This migration provides **database structure**, not API endpoints or posting
-services. Future services must atomically set document status and insert all
+Storage and pump APIs are available under `/api/v1/fuel`: `/types`,
+`/storage-units`, `/storage-units/{id}/movements`, `/pumps`,
+`/pumps/{id}/assignments`, and `/pumps/{id}/readings`. List endpoints accept
+`offset` and `limit`. Stores and System Administrator initially receive
+`fuel:read` and `fuel:manage`; role grants remain configurable.
+
+Use `POST` to register storage units, pumps, assignments and readings; use
+`PATCH` on a storage unit or pump to update its details or `is_active` status.
+Close an open assignment with `POST /pumps/{pump_id}/assignments/{id}/close`.
+Readings and assignments require timezone-aware timestamps. A meter type
+change requires `meter_change_reason`. The meter-reading response includes the
+configuration snapshot and `delta_litres`, which is null when no reliable
+comparison exists.
+
+Capacity entered through the API is recorded as verified by the authenticated
+user at the time of entry. A pump remains restricted to one fuel type across
+its assignment history. Receipt allocations cannot mix fuel types. PostgreSQL
+also rejects deletion of assignments and issuing through inactive equipment
+or an ineffective assignment. The migration stops for review if existing
+assignment or receipt history already mixes fuel types.
+
+Readings are chronological. For known meters, decreases require a reset with a
+reason; no rollover amount is inferred. Reset and first readings after a meter
+configuration change establish baselines, with no calculated delta. Unknown
+meters have no calculated delta. Changes and readings are audited. Metered issue
+lines require matching opening and closing readings. Older readings created
+before the pump-management migration retain an unknown configuration snapshot.
+
+Receipt, request, issue, adjustment and reversal APIs are not implemented yet.
+Future posting services must atomically set document status and insert all
 corresponding movements, authorize users and departments, enforce separation
-of duties, validate requested versus issued quantities and meter readings,
-check assignment effectiveness, and implement idempotent retry handling. The
-database does not guarantee that a posted document has all its movements.
-Audit events and notifications must be recorded through existing services.
-Linked Stores receipts require an explicit accounting process to prevent double
-counting. SQLite tests do not exercise PostgreSQL triggers.
+of duties, validate requested versus issued quantities, and implement
+idempotent retry handling. The database does not guarantee that a posted
+document has all its movements. Linked Stores receipts require an explicit
+accounting process to prevent double counting. SQLite tests do not exercise
+PostgreSQL triggers.
 
 The migration refuses to downgrade while fuel records exist. Back up and plan
 any data removal separately; downgrading an empty fuel schema removes its
-seeded fuel types.
+seeded fuel types. The pump-management downgrade also refuses to discard
+recorded readings or serial numbers; permission records remain in place.
 
 PostgreSQL tests use `FUEL_TEST_DATABASE_URL` only when explicitly supplied and
 require an isolated, migrated database named `clz_fuel_test_*`. Never point them

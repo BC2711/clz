@@ -44,6 +44,9 @@ class FuelStorageUnitCreate(FuelSchema):
 
 class FuelPumpCreate(FuelSchema):
     code: Code
+    serial_number: Annotated[str, Field(min_length=1, max_length=150, pattern=r".*\S.*")] | None = (
+        None
+    )
     meter_type: Literal["unknown", "cumulative", "resettable"] = "unknown"
     notes: str | None = None
 
@@ -181,18 +184,31 @@ class FuelTypeResponse(FuelTypeCreate):
     is_active: bool
 
 
-class FuelStorageUnitResponse(FuelStorageUnitCreate):
+class FuelStorageUnitResponse(FuelSchema):
     id: UUID
+    code: str
+    fuel_type_id: UUID
+    location: str
+    capacity_litres: Decimal | None
+    capacity_verified_at: datetime | None
+    capacity_verified_by_id: UUID | None
+    low_stock_threshold_litres: Decimal | None
     is_active: bool
+    balance_litres: Decimal
 
 
 class FuelPumpResponse(FuelPumpCreate):
     id: UUID
     is_active: bool
+    meter_version: int
 
 
-class FuelPumpAssignmentResponse(FuelPumpAssignmentCreate):
+class FuelPumpAssignmentResponse(FuelSchema):
     id: UUID
+    pump_id: UUID
+    storage_unit_id: UUID
+    starts_at: datetime
+    ends_at: datetime | None
 
 
 class FuelAssetResponse(FuelAssetCreate):
@@ -235,9 +251,73 @@ class FuelIssueLineResponse(FuelIssueLineCreate):
     recorded_by_id: UUID
 
 
-class FuelMeterReadingResponse(FuelMeterReadingCreate):
+class FuelMeterReadingResponse(FuelSchema):
     id: UUID
+    pump_assignment_id: UUID
+    issue_line_id: UUID | None
+    reading_type: Literal["opening", "closing", "reset"]
+    reading: Decimal
+    read_at: datetime
+    reason: str | None
     recorded_by_id: UUID
+    meter_type_snapshot: Literal["unknown", "cumulative", "resettable"]
+    meter_version: int
+    delta_litres: Decimal | None
+
+
+class FuelStorageRegister(FuelSchema):
+    code: Code
+    fuel_type_id: UUID
+    location: Annotated[str, Field(min_length=1, max_length=250, pattern=r".*\S.*")]
+    capacity_litres: PositiveLitres | None = None
+    low_stock_threshold_litres: Litres | None = None
+
+
+class FuelStorageUpdate(FuelSchema):
+    location: Annotated[str, Field(min_length=1, max_length=250, pattern=r".*\S.*")] | None = None
+    capacity_litres: PositiveLitres | None = None
+    low_stock_threshold_litres: Litres | None = None
+    is_active: bool | None = None
+
+    @model_validator(mode="after")
+    def reject_null_required_fields(self) -> FuelStorageUpdate:
+        for field in ("location", "is_active"):
+            if field in self.model_fields_set and getattr(self, field) is None:
+                raise ValueError(f"{field} cannot be null.")
+        return self
+
+
+class FuelPumpUpdate(FuelSchema):
+    serial_number: Annotated[str, Field(min_length=1, max_length=150, pattern=r".*\S.*")] | None = (
+        None
+    )
+    meter_type: Literal["unknown", "cumulative", "resettable"] | None = None
+    meter_change_reason: str | None = None
+    is_active: bool | None = None
+    notes: str | None = None
+
+    @model_validator(mode="after")
+    def reject_null_required_fields(self) -> FuelPumpUpdate:
+        for field in ("meter_type", "is_active"):
+            if field in self.model_fields_set and getattr(self, field) is None:
+                raise ValueError(f"{field} cannot be null.")
+        return self
+
+
+class FuelAssignmentCreate(FuelSchema):
+    storage_unit_id: UUID
+    starts_at: AwareDatetime
+    ends_at: AwareDatetime | None = None
+
+    @model_validator(mode="after")
+    def validate_interval(self) -> FuelAssignmentCreate:
+        if self.ends_at is not None and self.ends_at <= self.starts_at:
+            raise ValueError("Assignment end must be after its start.")
+        return self
+
+
+class FuelAssignmentClose(FuelSchema):
+    ends_at: AwareDatetime
 
 
 class FuelReconciliationResponse(FuelReconciliationCreate):

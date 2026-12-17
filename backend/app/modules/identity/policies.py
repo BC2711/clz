@@ -10,6 +10,8 @@ class RoleCode(StrEnum):
 
 
 class PermissionCode(StrEnum):
+    FUEL_READ = "fuel:read"
+    FUEL_MANAGE = "fuel:manage"
     INVENTORY_READ = "inventory:read"
     INVENTORY_SEARCH = "inventory:search"
     INVENTORY_MANAGE = "inventory:manage"
@@ -64,6 +66,8 @@ ROLE_NAMES = {
 ROLE_PERMISSIONS: dict[RoleCode, frozenset[PermissionCode]] = {
     RoleCode.STORES: frozenset(
         {
+            PermissionCode.FUEL_READ,
+            PermissionCode.FUEL_MANAGE,
             PermissionCode.INVENTORY_READ,
             PermissionCode.INVENTORY_MANAGE,
             PermissionCode.GOODS_RECEIVING_MANAGE,
@@ -110,6 +114,8 @@ ROLE_PERMISSIONS: dict[RoleCode, frozenset[PermissionCode]] = {
     ),
     RoleCode.SYSTEM_ADMINISTRATOR: frozenset(
         {
+            PermissionCode.FUEL_READ,
+            PermissionCode.FUEL_MANAGE,
             PermissionCode.DEPARTMENT_CATALOG_READ,
             PermissionCode.USERS_MANAGE,
             PermissionCode.ROLES_MANAGE,
@@ -128,6 +134,8 @@ ROLE_PERMISSIONS: dict[RoleCode, frozenset[PermissionCode]] = {
 }
 
 PERMISSION_DESCRIPTIONS = {
+    PermissionCode.FUEL_READ: "View fuel storage, pumps, readings, and movements.",
+    PermissionCode.FUEL_MANAGE: "Manage fuel storage, pumps, assignments, and meter readings.",
     PermissionCode.INVENTORY_READ: "View inventory records.",
     PermissionCode.INVENTORY_SEARCH: "Search stock items.",
     PermissionCode.INVENTORY_MANAGE: "Create and update inventory master records.",

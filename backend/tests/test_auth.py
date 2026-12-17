@@ -270,6 +270,7 @@ def test_seed_migration_grants_match_the_runtime_permission_policy() -> None:
     advanced_stores_migration = runpy.run_path(
         str(migration_directory / "20261209_0006_advanced_procurement_stock_controls.py")
     )
+    fuel_migration = runpy.run_path(str(migration_directory / "20261217_0010_fuel_pumps.py"))
     migration_grants = {
         role_code: set(permission_codes)
         for role_code, permission_codes in initial_migration["PERMISSION_GRANTS"].items()
@@ -277,6 +278,8 @@ def test_seed_migration_grants_match_the_runtime_permission_policy() -> None:
     for role_code, permission_codes in stock_control_migration["_GRANTS"].items():
         migration_grants.setdefault(role_code, set()).update(permission_codes)
     for role_code, permission_codes in advanced_stores_migration["_GRANTS"].items():
+        migration_grants.setdefault(role_code, set()).update(permission_codes)
+    for role_code, permission_codes in fuel_migration["_GRANTS"].items():
         migration_grants.setdefault(role_code, set()).update(permission_codes)
     runtime_grants = {
         role_code.value: {permission.value for permission in permission_codes}
@@ -387,16 +390,22 @@ def test_admin_can_create_roles_and_custom_permissions_and_manage_grants(
         json={"permission_codes": ["custom:inspect", "custom:inspect"]},
     )
     assert grant_response.status_code == 200
-    assert client.patch(
-        f"/api/v1/admin/roles/{role_id}",
-        headers=headers,
-        json={"name": "Senior Warehouse Lead"},
-    ).status_code == 200
-    assert client.patch(
-        "/api/v1/admin/permissions/custom:inspect",
-        headers=headers,
-        json={"description": "Inspect and count assigned stock."},
-    ).status_code == 200
+    assert (
+        client.patch(
+            f"/api/v1/admin/roles/{role_id}",
+            headers=headers,
+            json={"name": "Senior Warehouse Lead"},
+        ).status_code
+        == 200
+    )
+    assert (
+        client.patch(
+            "/api/v1/admin/permissions/custom:inspect",
+            headers=headers,
+            json={"description": "Inspect and count assigned stock."},
+        ).status_code
+        == 200
+    )
     custom_user = client.post(
         "/api/v1/admin/users",
         headers=headers,
@@ -431,19 +440,28 @@ def test_admin_can_create_roles_and_custom_permissions_and_manage_grants(
         headers=headers,
     )
     assert assigned_permission_delete.status_code == 409
-    assert client.put(
-        f"/api/v1/admin/roles/{role_id}/permissions",
-        headers=headers,
-        json={"permission_codes": []},
-    ).status_code == 200
-    assert client.delete(
-        "/api/v1/admin/permissions/custom:inspect",
-        headers=headers,
-    ).status_code == 200
-    assert client.delete(
-        "/api/v1/admin/permissions/users:manage",
-        headers=headers,
-    ).status_code == 409
+    assert (
+        client.put(
+            f"/api/v1/admin/roles/{role_id}/permissions",
+            headers=headers,
+            json={"permission_codes": []},
+        ).status_code
+        == 200
+    )
+    assert (
+        client.delete(
+            "/api/v1/admin/permissions/custom:inspect",
+            headers=headers,
+        ).status_code
+        == 200
+    )
+    assert (
+        client.delete(
+            "/api/v1/admin/permissions/users:manage",
+            headers=headers,
+        ).status_code
+        == 409
+    )
 
     with Session(engine) as session:
         recorded_actions = set(
@@ -510,8 +528,7 @@ def test_rbac_mutations_cannot_remove_the_last_active_access_administrator(
 
     assert [response.status_code for response in responses] == [409, 409, 409, 409]
     assert all(
-        response.json()["error"]["code"] == "LAST_ACCESS_ADMIN_PROTECTED"
-        for response in responses
+        response.json()["error"]["code"] == "LAST_ACCESS_ADMIN_PROTECTED" for response in responses
     )
     current_roles = client.get("/api/v1/admin/roles", headers=headers).json()
     still_active_admin_role = next(role for role in current_roles if role["id"] == role_id)
