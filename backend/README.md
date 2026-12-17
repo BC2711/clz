@@ -77,8 +77,8 @@ OpenAPI documents the shared authentication and validation error schemas.
   codes, updating descriptions, and deleting unassigned custom permissions.
   Built-in permission codes cannot be deleted or renamed. Custom codes take
   effect in authorization only when an API endpoint explicitly checks them.
-  Role and permission changes are audited, and changes that would leave no
-  at least one active user must retain each of `roles:manage` and
+  Role and permission changes are audited. At least one active user must retain
+  each of `roles:manage` and
   `permissions:manage`; changes that would violate either requirement are
   rejected.
 - `GET /api/v1/departments/{department_id}` is limited to assigned departments
@@ -144,7 +144,7 @@ lot-level tracking is designed.
   omits system quantities, and `/counts/{count_id}` records first counts.
   Users with verification permission can view `/verification-counts` and
   record a second count; variance is physical quantity minus the snapshotted
-  system quantity. Closing requires all first counts. A discrepancy never
+  system quantity. Closing requires all first and verification counts. A discrepancy never
   writes a stock balance or creates an adjustment automatically.
 - `/api/v1/stock-adjustments` creates a pending request with the current
   balance snapshot, proposed balance, reason, and optional supporting-document
@@ -162,8 +162,8 @@ lot-level tracking is designed.
   safety stock, pack size, or open purchase orders are required.
 - CLZ should also confirm whether every stocktake discrepancy requires a
   verification count before closing, and whether a session may be closed with
-  first counts only. Until confirmed, close requires complete first counts but
-  does not require second counts; neither count stage adjusts stock.
+  first counts only. The current implementation requires all first and second
+  counts before close; neither count stage adjusts stock.
 
 ## Receiving, requisitions, approvals, and issuing
 

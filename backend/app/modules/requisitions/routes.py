@@ -172,7 +172,7 @@ def _requisition_responses(
                 item_name=item.name,
                 unit_name=unit.symbol or unit.name,
                 quantity_requested=line.quantity_requested,
-                quantity_issued=issued_quantities.get(line.id, Decimal("0")),
+                quantity_issued=issued_quantities.get(line.id, Decimal("0.000000")),
                 notes=line.notes,
             )
         )

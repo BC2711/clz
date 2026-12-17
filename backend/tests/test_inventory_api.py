@@ -230,8 +230,10 @@ def test_item_crud_search_category_and_duplicate_part_number(
         headers=_headers(stores_token),
         params={"include_inactive": True},
     )
-    assert active_items.json()["total"] == 0
-    assert all_items.json()["items"][0]["is_active"] is False
+    assert active_items.json()["total"] == 1
+    assert active_items.json()["items"][0]["id"] == second_created.json()["id"]
+    archived_item = next(entry for entry in all_items.json()["items"] if entry["id"] == item["id"])
+    assert archived_item["is_active"] is False
 
 
 def test_zero_quantity_stock_transfer_is_rejected_by_validation(
@@ -728,6 +730,19 @@ def test_stocktake_routes_register_and_blind_counts_hide_system_quantity(
         json={"physical_quantity": "2", "remarks": "Physical count"},
     )
     assert counted.status_code == 200
+    closed = client.post(
+        f"/api/v1/stocktakes/{stocktake_id}/close",
+        headers=_headers(stores_token),
+    )
+    assert closed.status_code == 409
+    assert closed.json()["error"]["code"] == "VERIFICATIONS_INCOMPLETE"
+    verifier_token = _token(client, RoleCode.SYSTEM_ADMINISTRATOR)
+    verified = client.put(
+        f"/api/v1/stocktakes/{stocktake_id}/verification-counts/{blind_line['count_id']}",
+        headers=_headers(verifier_token),
+        json={"physical_quantity": "2", "remarks": "Verification count"},
+    )
+    assert verified.status_code == 200
     closed = client.post(
         f"/api/v1/stocktakes/{stocktake_id}/close",
         headers=_headers(stores_token),

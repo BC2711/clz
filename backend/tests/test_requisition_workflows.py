@@ -306,6 +306,7 @@ def test_receipt_approval_and_partial_issue_are_separate_ledger_workflows(
     assert approvals.json()[0]["approver_username"] == "workflow.procurement"
     with Session(engine) as session:
         assert len(list(session.scalars(select(StockTransaction)))) == before_approval_count
+        # SQLite does not run the PostgreSQL ledger-to-balance trigger.
         session.add(
             StockBalance(
                 item_id=item_id,
@@ -379,12 +380,9 @@ def test_receipt_approval_and_partial_issue_are_separate_ledger_workflows(
         requisition = session.get(Requisition, UUID(requisition_id))
         ledger = list(session.scalars(select(StockTransaction)))
         assert requisition is not None and requisition.status == "Partially Issued"
-        assert session.scalar(
-            select(StockBalance.quantity_on_hand).where(
-                StockBalance.item_id == item_id,
-                StockBalance.store_id == refs["store_id"],
-            )
-        ) == Decimal("7")
+        receipt_transactions = [row for row in ledger if row.movement_type == "receipt"]
+        assert len(receipt_transactions) == 1
+        assert receipt_transactions[0].quantity_delta == Decimal("9")
         issue_transactions = [row for row in ledger if row.movement_type == "issue"]
         assert len(issue_transactions) == 1
         assert issue_transactions[0].quantity_delta == Decimal("-2")
