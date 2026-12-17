@@ -36,6 +36,7 @@ export interface RequisitionContextValue {
   error: Error | null
   saveDraft: (data: NewRequisitionData) => Promise<RequisitionResult>
   submitRequisition: (data: NewRequisitionData) => Promise<RequisitionResult>
+  addDraftItems: (id: string, lines: RequisitionLine[]) => Promise<RequisitionActionResult>
   submitDraft: (id: string) => Promise<RequisitionActionResult>
   approveRequisition: (id: string, comments?: string) => Promise<RequisitionActionResult>
   rejectRequisition: (id: string, reason: string) => Promise<RequisitionActionResult>

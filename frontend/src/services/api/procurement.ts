@@ -291,6 +291,17 @@ export function createPurchaseRequest(
   return apiRequest({ method: 'POST', url: '/purchase-requests', data: payload })
 }
 
+export function getPurchaseRequest(
+  id: string,
+  signal?: AbortSignal,
+): Promise<PurchaseRequestRecord> {
+  return apiRequest({
+    method: 'GET',
+    url: `/purchase-requests/${encodeURIComponent(id)}`,
+    signal,
+  })
+}
+
 export function addPurchaseRequestItems(
   id: string,
   items: PurchaseRequestItemPayload[],

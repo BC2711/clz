@@ -10,7 +10,7 @@ if (!baseURL) {
 } else {
   let healthURL
   try {
-    healthURL = new URL(`${baseURL.replace(/\/+$/, '')}/health`)
+    healthURL = new URL(`${baseURL.replace(/\/+$/, '')}/health/ready`)
   } catch {
     console.error('VITE_API_BASE_URL must be an absolute URL for the API connection check.')
     process.exitCode = 1

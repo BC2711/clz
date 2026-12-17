@@ -19,6 +19,8 @@ import {
   exportAuditLogs,
   getAllAuditLogs,
 } from '../../services/api/auditLogs'
+import { getDepartment } from '../../services/api/departments'
+import type { DepartmentRecord } from '../../services/api/departments'
 import {
   createInventoryBinLocation,
   createInventoryCategory,
@@ -58,8 +60,9 @@ const screens: Record<string, AdminScreen> = {
   },
   '/departments': {
     title: 'Departments',
-    description: 'Department catalog management is not exposed by the backend API.',
-    supported: false,
+    description: 'View active departments assigned to your account.',
+    permission: 'departments:manage',
+    supported: true,
   },
   '/roles': {
     title: 'Roles',
@@ -257,6 +260,16 @@ export function AdminPage() {
     queryKey: ['audit-logs'],
     queryFn: ({ signal }) => getAllAuditLogs({}, signal),
     enabled: location.pathname === '/audit-logs' && Boolean(user?.permissions.includes('audit_logs:read')),
+  })
+  const assignedDepartmentIds = user?.department_ids ?? []
+  const departmentsQuery = useQuery({
+    queryKey: ['departments', assignedDepartmentIds],
+    queryFn: async ({ signal }) =>
+      Promise.all(assignedDepartmentIds.map((id) => getDepartment(id, signal))),
+    enabled:
+      location.pathname === '/departments' &&
+      Boolean(user?.permissions.includes('departments:manage')) &&
+      assignedDepartmentIds.length > 0,
   })
   const storesQuery = useQuery({
     queryKey: ['inventory', 'stores', 'admin'],
@@ -479,6 +492,8 @@ export function AdminPage() {
     ? usersQuery.error
     : location.pathname === '/audit-logs'
       ? auditQuery.error
+      : location.pathname === '/departments'
+        ? departmentsQuery.error
       : location.pathname === '/settings'
         ? reorderFormulaQuery.error ?? conventionsQuery.error
         : storesQuery.error ?? categoriesQuery.error ?? unitsQuery.error ?? binsQuery.error
@@ -486,6 +501,8 @@ export function AdminPage() {
     ? usersQuery.isLoading
     : location.pathname === '/audit-logs'
       ? auditQuery.isLoading
+      : location.pathname === '/departments'
+        ? departmentsQuery.isLoading
       : location.pathname === '/settings'
         ? reorderFormulaQuery.isLoading || conventionsQuery.isLoading
         : storesQuery.isLoading || categoriesQuery.isLoading || unitsQuery.isLoading || binsQuery.isLoading
@@ -588,6 +605,38 @@ export function AdminPage() {
             ) : <PageState kind="empty" title="No users match this search" />}
           </section>
         </>
+      )}
+
+      {location.pathname === '/departments' && !queryLoading && !queryError && (
+        <section className="transaction-panel">
+          <div className="transaction-panel-heading">
+            <div>
+              <span className="transaction-kicker">ASSIGNED DEPARTMENTS</span>
+              <h2>{departmentsQuery.data?.length ?? 0} departments</h2>
+            </div>
+          </div>
+          {departmentsQuery.data?.length ? (
+            <div className="transaction-table-scroll">
+              <table className="transaction-table">
+                <thead><tr><th>Code</th><th>Department</th></tr></thead>
+                <tbody>
+                  {departmentsQuery.data.map((department: DepartmentRecord) => (
+                    <tr key={department.id}>
+                      <td><strong>{department.code}</strong></td>
+                      <td>{department.name}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : (
+            <PageState
+              kind="empty"
+              title="No departments assigned"
+              description="Department catalog listing and editing are not available through the backend API."
+            />
+          )}
+        </section>
       )}
 
       {catalogKind && !queryLoading && !queryError && (

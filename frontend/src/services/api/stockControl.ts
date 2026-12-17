@@ -143,6 +143,17 @@ export function getAllStocktakes(signal?: AbortSignal): Promise<StocktakeRecord[
   return getAllPages<StocktakeRecord>('/stocktakes', signal)
 }
 
+export function getStocktake(
+  stocktakeId: string,
+  signal?: AbortSignal,
+): Promise<StocktakeRecord> {
+  return apiRequest<StocktakeRecord>({
+    method: 'GET',
+    url: `/stocktakes/${encodeURIComponent(stocktakeId)}`,
+    signal,
+  })
+}
+
 export function createStocktake(
   payload: StocktakeCreatePayload,
 ): Promise<StocktakeRecord> {
@@ -237,6 +248,26 @@ export function getAllStockAdjustments(
   signal?: AbortSignal,
 ): Promise<StockAdjustmentRecord[]> {
   return getAllPages<StockAdjustmentRecord>('/stock-adjustments', signal)
+}
+
+export function getStockAdjustment(
+  adjustmentId: string,
+  signal?: AbortSignal,
+): Promise<StockAdjustmentRecord> {
+  return apiRequest<StockAdjustmentRecord>({
+    method: 'GET',
+    url: `/stock-adjustments/${encodeURIComponent(adjustmentId)}`,
+    signal,
+  })
+}
+
+export function getPendingStockAdjustments(
+  signal?: AbortSignal,
+): Promise<StockAdjustmentRecord[]> {
+  return getAllPages<StockAdjustmentRecord>(
+    '/stock-adjustments/pending-approval',
+    signal,
+  )
 }
 
 export function createStockAdjustment(

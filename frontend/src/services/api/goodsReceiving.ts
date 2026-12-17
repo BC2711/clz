@@ -86,6 +86,17 @@ export async function getAllGoodsReceivedNotes(
   return notes
 }
 
+export function getGoodsReceivedNote(
+  noteId: string,
+  signal?: AbortSignal,
+): Promise<GoodsReceivedNoteRecord> {
+  return apiRequest<GoodsReceivedNoteRecord>({
+    method: 'GET',
+    url: `/goods-received-notes/${encodeURIComponent(noteId)}`,
+    signal,
+  })
+}
+
 export function createGoodsReceivedNote(
   payload: GoodsReceivedNoteCreate,
 ): Promise<GoodsReceivedNoteRecord> {

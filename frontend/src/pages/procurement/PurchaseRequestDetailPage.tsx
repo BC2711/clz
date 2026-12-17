@@ -8,6 +8,7 @@ import { usePermissions } from '../../context/usePermissions'
 import { useProcurement } from '../../context/useProcurement'
 import { useInventory } from '../../context/useInventory'
 import {
+  getPurchaseRequest,
   getPurchaseRequestApprovals,
   getPurchaseRequestHistory,
   getPurchaseRequestQuotations,
@@ -16,7 +17,7 @@ import {
 export function PurchaseRequestDetailPage() {
   const location = useLocation()
   const { purchaseRequestId } = useParams()
-  const { purchaseRequests, submitPurchaseRequest, createQuotation, suppliers } = useProcurement()
+  const { submitPurchaseRequest, createQuotation, suppliers } = useProcurement()
   const { items } = useInventory()
   const { hasPermission, hasAnyPermission } = usePermissions()
   const canManage = hasPermission('purchase_requests:manage')
@@ -31,7 +32,12 @@ export function PurchaseRequestDetailPage() {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [feedback, setFeedback] = useState('')
-  const request = purchaseRequests.find((record) => record.id === purchaseRequestId)
+  const requestQuery = useQuery({
+    queryKey: ['procurement', 'purchase-requests', purchaseRequestId, 'detail'],
+    queryFn: ({ signal }) => getPurchaseRequest(purchaseRequestId!, signal),
+    enabled: Boolean(purchaseRequestId && canRead),
+  })
+  const request = requestQuery.data
   const approvalsQuery = useQuery({
     queryKey: ['procurement', 'purchase-requests', purchaseRequestId, 'approvals'],
     queryFn: ({ signal }) => getPurchaseRequestApprovals(purchaseRequestId!, signal),
@@ -49,6 +55,10 @@ export function PurchaseRequestDetailPage() {
   })
 
   if (!canRead) return <PageState kind="error" title="Purchasing access required" />
+  if (requestQuery.isLoading) return <PageState kind="loading" title="Loading purchase request" />
+  if (requestQuery.error) {
+    return <PageState kind="error" title="Purchase request could not be loaded" description={requestQuery.error.message} />
+  }
   if (!request) {
     return <div className="page workflow-page procurement-page"><PageState kind="error" title="Purchase request not found" description="Return to the request register and select an available record." /><Link className="inventory-button inventory-button--secondary" to="/purchase-requests">Request register</Link></div>
   }

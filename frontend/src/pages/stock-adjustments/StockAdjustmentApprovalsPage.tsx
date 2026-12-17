@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { useQuery } from '@tanstack/react-query'
 import { Check, ShieldCheck, X } from 'lucide-react'
 import { Link } from 'react-router-dom'
 import { StockAdjustmentStatusBadge } from '../../components/stocktake/StockAdjustmentStatusBadge'
@@ -6,6 +7,10 @@ import { PageState } from '../../components/ui/PageState'
 import { useInventory } from '../../context/useInventory'
 import { usePermissions } from '../../context/usePermissions'
 import { useStockAdjustments } from '../../context/useStockAdjustments'
+import {
+  getPendingStockAdjustments,
+  getStockAdjustment,
+} from '../../services/api/stockControl'
 
 function formatDate(value: string | null): string {
   if (!value) return '—'
@@ -26,19 +31,24 @@ export function StockAdjustmentApprovalsPage() {
   const { items, error: inventoryError } = useInventory()
   const { hasPermission } = usePermissions()
   const canManage = hasPermission('stock_adjustments:manage')
+  const pendingQuery = useQuery({
+    queryKey: ['stock-adjustments', 'pending-approval'],
+    queryFn: ({ signal }) => getPendingStockAdjustments(signal),
+    enabled: hasPermission('stock_adjustments:approve'),
+  })
   const [approvalComments, setApprovalComments] = useState<Record<string, string>>({})
   const [busyId, setBusyId] = useState<string | null>(null)
   const [confirmPostId, setConfirmPostId] = useState('')
   const [feedback, setFeedback] = useState<{ id: string; kind: 'error' | 'success'; message: string } | null>(null)
   const [globalNotice, setGlobalNotice] = useState('')
-  const pending = adjustments.filter((record) => record.status === 'Pending Approval')
+  const pending = pendingQuery.data ?? []
   const approved = adjustments.filter((record) => record.status === 'Approved')
 
-  if (isLoading) {
+  if (isLoading || pendingQuery.isLoading) {
     return <PageState kind="loading" title="Loading adjustment approvals" />
   }
-  if (adjustmentsError || inventoryError) {
-    const error = adjustmentsError ?? inventoryError
+  if (adjustmentsError || inventoryError || pendingQuery.error) {
+    const error = adjustmentsError ?? inventoryError ?? pendingQuery.error
     return (
       <PageState
         kind="error"
@@ -52,6 +62,10 @@ export function StockAdjustmentApprovalsPage() {
     setBusyId(id)
     setFeedback(null)
     try {
+      const current = await getStockAdjustment(id)
+      if (current.status !== 'Pending Approval') {
+        throw new Error('This request is no longer pending approval. Refresh the page and review its current status.')
+      }
       await approveAdjustment(id, approvalComments[id] ?? '')
       setFeedback({ id, kind: 'success', message: 'Approved by your authenticated account. Stock is unchanged until an adjustment manager posts it.' })
     } catch (requestError) {
@@ -69,6 +83,10 @@ export function StockAdjustmentApprovalsPage() {
     setBusyId(id)
     setFeedback(null)
     try {
+      const current = await getStockAdjustment(id)
+      if (current.status !== 'Approved') {
+        throw new Error('This request is no longer approved and awaiting posting. Refresh the page and review its current status.')
+      }
       const adjustment = await postAdjustment(id)
       setGlobalNotice(`${adjustment.reference} posted to the stock transaction ledger.`)
       setConfirmPostId('')

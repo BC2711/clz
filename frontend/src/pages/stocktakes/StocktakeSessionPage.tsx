@@ -6,7 +6,7 @@ import { StocktakeStatusBadge } from '../../components/stocktake/StocktakeStatus
 import { PageState } from '../../components/ui/PageState'
 import { usePermissions } from '../../context/usePermissions'
 import { useStocktakes } from '../../context/useStocktakes'
-import { getStocktakeHistory } from '../../services/api/stockControl'
+import { getStocktake, getStocktakeHistory } from '../../services/api/stockControl'
 
 function formatDate(value: string): string {
   return new Intl.DateTimeFormat('en', {
@@ -30,22 +30,27 @@ export function StocktakeSessionPage() {
   const canVerify = hasPermission('stocktakes:verify')
   const [actionError, setActionError] = useState('')
   const [busy, setBusy] = useState(false)
-  const session = stocktakes.find((record) => record.id === stocktakeId)
+  const sessionQuery = useQuery({
+    queryKey: ['stocktakes', stocktakeId, 'detail'],
+    queryFn: ({ signal }) => getStocktake(stocktakeId!, signal),
+    enabled: Boolean(stocktakeId),
+  })
+  const session = sessionQuery.data ?? stocktakes.find((record) => record.id === stocktakeId)
   const historyQuery = useQuery({
     queryKey: ['stocktakes', stocktakeId, 'history'],
     queryFn: ({ signal }) => getStocktakeHistory(stocktakeId!, signal),
     enabled: Boolean(stocktakeId && session),
   })
 
-  if (isLoading) {
+  if (isLoading || sessionQuery.isLoading) {
     return <PageState kind="loading" title="Loading stocktake session" />
   }
-  if (stocktakesError) {
+  if (stocktakesError || sessionQuery.error) {
     return (
       <PageState
         kind="error"
         title="Stocktake session could not be loaded"
-        description={stocktakesError.message}
+        description={(stocktakesError ?? sessionQuery.error)?.message}
       />
     )
   }

@@ -181,6 +181,17 @@ export function createRequisition(
   })
 }
 
+export function addRequisitionItems(
+  requisitionId: string,
+  items: RequisitionCreatePayload['items'],
+): Promise<RequisitionRecord> {
+  return apiRequest<RequisitionRecord>({
+    method: 'POST',
+    url: `/requisitions/${encodeURIComponent(requisitionId)}/items`,
+    data: { items },
+  })
+}
+
 export function submitRequisition(requisitionId: string): Promise<RequisitionRecord> {
   return apiRequest<RequisitionRecord>({
     method: 'POST',

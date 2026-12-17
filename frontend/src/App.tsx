@@ -374,6 +374,7 @@ function App() {
                                           '/categories',
                                           '/units',
                                           '/bin-locations',
+                                          '/suppliers',
                                           '/settings',
                                           '/audit-logs',
                                           '/backups',

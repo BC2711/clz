@@ -4,6 +4,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { ApiError } from '../services/api/client'
 import {
   approveRequisition as approveRequisitionRequest,
+  addRequisitionItems as addRequisitionItemsRequest,
   confirmStockIssue,
   createRequisition as createRequisitionRequest,
   createStockIssue,
@@ -29,6 +30,7 @@ import {
 import type {
   Requisition,
   RequisitionEvent,
+  RequisitionLine,
   RequisitionStatus,
 } from '../data/mockRequisitions'
 
@@ -197,6 +199,25 @@ export function RequisitionProvider({ children }: { children: ReactNode }) {
     [refreshRequisitions],
   )
 
+  const addDraftItems = useCallback(
+    async (id: string, lines: RequisitionLine[]): Promise<RequisitionActionResult> => {
+      try {
+        await addRequisitionItemsRequest(
+          id,
+          lines.map((line) => ({
+            item_id: line.itemId,
+            quantity_requested: line.requestedQuantity,
+          })),
+        )
+        await refreshRequisitions()
+        return { ok: true }
+      } catch (error) {
+        return { ok: false, error: errorMessage(error) }
+      }
+    },
+    [refreshRequisitions],
+  )
+
   const submitRequisition = useCallback(
     async (data: NewRequisitionData): Promise<RequisitionResult> => {
       let created: RequisitionRecord | undefined
@@ -319,6 +340,7 @@ export function RequisitionProvider({ children }: { children: ReactNode }) {
       error: requisitionsQuery.error ?? pendingApprovalQuery.error,
       saveDraft,
       submitRequisition,
+      addDraftItems,
       submitDraft,
       approveRequisition: approve,
       rejectRequisition: reject,
@@ -335,6 +357,7 @@ export function RequisitionProvider({ children }: { children: ReactNode }) {
       pendingApprovalQuery.error,
       saveDraft,
       submitRequisition,
+      addDraftItems,
       submitDraft,
       approve,
       reject,

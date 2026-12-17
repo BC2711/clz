@@ -28,7 +28,12 @@ export function StockAdjustmentProvider({
 
   const refreshAdjustments = useCallback(
     async (refreshInventory = false) => {
-      await queryClient.invalidateQueries({ queryKey: ['stock-adjustments'] })
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['stock-adjustments'] }),
+        queryClient.invalidateQueries({
+          queryKey: ['stock-adjustments', 'pending-approval'],
+        }),
+      ])
       if (refreshInventory) {
         await queryClient.invalidateQueries({ queryKey: ['inventory'] })
       }

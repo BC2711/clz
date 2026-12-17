@@ -68,10 +68,14 @@ function ItemOption({
 function RequisitionDetails({
   requisition,
   inventory,
+  canAddItems,
+  onAddItems,
   onClose,
 }: {
   requisition: Requisition
   inventory: InventoryItem[]
+  canAddItems: boolean
+  onAddItems: () => void
   onClose: () => void
 }) {
   const approvalsQuery = useQuery({
@@ -91,6 +95,15 @@ function RequisitionDetails({
           <h2>{requisition.reference}</h2>
         </div>
         <div className="requisition-details__heading-actions">
+          {requisition.status === 'Draft' && canAddItems && (
+            <button
+              className="inventory-button inventory-button--secondary"
+              type="button"
+              onClick={onAddItems}
+            >
+              <Plus size={15} /> Add items
+            </button>
+          )}
           <RequisitionStatusBadge status={requisition.status} />
           <button
             className="requisition-icon-button"
@@ -202,6 +215,7 @@ export function RequisitionsPage() {
     requisitions,
     isLoading: requisitionsLoading,
     error: requisitionsError,
+    addDraftItems,
     saveDraft,
     submitRequisition,
   } = useRequisitions()
@@ -220,6 +234,7 @@ export function RequisitionsPage() {
   const [searchRequests, setSearchRequests] = useState('')
   const [statusFilter, setStatusFilter] = useState('')
   const [selectedRequestId, setSelectedRequestId] = useState<string | null>(null)
+  const [addingItemsToId, setAddingItemsToId] = useState<string | null>(null)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const [submitting, setSubmitting] = useState(false)
@@ -368,7 +383,7 @@ export function RequisitionsPage() {
   }
 
   const submitForm = async (asDraft: boolean) => {
-    if (!selectedDepartmentId) {
+    if (!addingItemsToId && !selectedDepartmentId) {
       setError('Your account is not assigned to a requesting department.')
       return
     }
@@ -376,20 +391,34 @@ export function RequisitionsPage() {
       setError('Add at least one stock item.')
       return
     }
-    if (!reason.trim()) {
+    if (!addingItemsToId && !reason.trim()) {
       setError('Enter a reason for this requisition.')
       return
     }
 
-    const requestData = {
-      departmentId: selectedDepartmentId,
-      requestedBy: user?.display_name ?? '',
-      reason,
-      remarks,
-      lines: draftLines,
-    }
     setSubmitting(true)
     try {
+      if (addingItemsToId) {
+        const result = await addDraftItems(addingItemsToId, draftLines)
+        if (!result.ok) {
+          setError(result.error)
+          setNotice('')
+          return
+        }
+        setSelectedRequestId(addingItemsToId)
+        setNotice('Items added to the draft requisition.')
+        setAddingItemsToId(null)
+        clearForm()
+        return
+      }
+
+      const requestData = {
+        departmentId: selectedDepartmentId,
+        requestedBy: user?.display_name ?? '',
+        reason,
+        remarks,
+        lines: draftLines,
+      }
       const result = asDraft
         ? await saveDraft(requestData)
         : await submitRequisition(requestData)
@@ -438,18 +467,24 @@ export function RequisitionsPage() {
       )}
       {notice && <div className="workflow-notice" role="status">{notice}</div>}
 
-      {canCreate && selectedDepartmentId && (
-      <section className="requisition-compose panel">
+      {canCreate && (selectedDepartmentId || addingItemsToId) && (
+      <section id="requisition-compose" className="requisition-compose panel">
         <div className="requisition-panel-heading">
           <div>
-            <span className="requisition-panel-kicker">NEW REQUEST</span>
-            <h2>Create a requisition</h2>
-            <p>Add one or more items, then save a draft or send it for approval.</p>
+            <span className="requisition-panel-kicker">
+              {addingItemsToId ? 'ADD ITEMS TO DRAFT' : 'NEW REQUEST'}
+            </span>
+            <h2>{addingItemsToId ? 'Extend draft requisition' : 'Create a requisition'}</h2>
+            <p>
+              {addingItemsToId
+                ? 'Add item lines to the selected draft. It will remain a draft.'
+                : 'Add one or more items, then save a draft or send it for approval.'}
+            </p>
           </div>
         </div>
 
         <div className="requisition-form-grid">
-          <label className="workflow-field">
+          {!addingItemsToId && <label className="workflow-field">
             <span>Requesting department <b>*</b></span>
             <select
               value={selectedDepartmentId}
@@ -459,7 +494,7 @@ export function RequisitionsPage() {
                 <option key={department.id} value={department.id}>{department.name}</option>
               ))}
             </select>
-          </label>
+          </label>}
 
           <div className="workflow-field requisition-item-picker">
             <label htmlFor="requisition-item-search">Search available stock</label>
@@ -603,7 +638,7 @@ export function RequisitionsPage() {
           )}
         </div>
 
-        <div className="requisition-form-grid requisition-form-grid--notes">
+        {!addingItemsToId && <div className="requisition-form-grid requisition-form-grid--notes">
           <label className="workflow-field">
             <span>Reason for request <b>*</b></span>
             <textarea
@@ -622,12 +657,37 @@ export function RequisitionsPage() {
               placeholder="Add delivery or handling notes."
             />
           </label>
-        </div>
+        </div>}
 
         {error && <div className="workflow-error" role="alert">{error}</div>}
         <div className="requisition-form-footer">
-          <span>Submitting sends this request to Procurement; stock remains unchanged.</span>
+          <span>
+            {addingItemsToId
+              ? 'Adding lines does not submit the requisition or change stock.'
+              : 'Submitting sends this request to Procurement; stock remains unchanged.'}
+          </span>
           <div>
+            {addingItemsToId ? (
+              <>
+                <button
+                  className="inventory-button inventory-button--secondary"
+                  type="button"
+                  disabled={submitting}
+                  onClick={() => setAddingItemsToId(null)}
+                >
+                  Cancel
+                </button>
+                <button
+                  className="inventory-button inventory-button--primary"
+                  type="button"
+                  disabled={submitting || draftLines.length === 0}
+                  onClick={() => submitForm(true)}
+                >
+                  <Plus size={15} /> {submitting ? 'Adding…' : 'Add items to draft'}
+                </button>
+              </>
+            ) : (
+            <>
             <button
               className="inventory-button inventory-button--secondary"
               type="button"
@@ -644,6 +704,8 @@ export function RequisitionsPage() {
             >
               <Send size={15} /> {submitting ? 'Submitting…' : 'Submit requisition'}
             </button>
+            </>
+            )}
           </div>
         </div>
       </section>
@@ -721,6 +783,15 @@ export function RequisitionsPage() {
         <RequisitionDetails
           requisition={selectedRequest}
           inventory={inventoryRecords}
+          canAddItems={canCreate}
+          onAddItems={() => {
+            setAddingItemsToId(selectedRequest.id)
+            window.requestAnimationFrame(() => {
+              document
+                .getElementById('requisition-compose')
+                ?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+            })
+          }}
           onClose={() => setSelectedRequestId(null)}
         />
       )}

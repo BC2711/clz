@@ -14,6 +14,7 @@ import {
   confirmGoodsReceivedNote,
   createGoodsReceivedNote,
   getAllGoodsReceivedNotes,
+  getGoodsReceivedNote,
 } from '../../services/api/goodsReceiving'
 import type { GoodsReceivedNoteRecord } from '../../services/api/goodsReceiving'
 import {
@@ -217,12 +218,19 @@ export function GoodsReceivingPage() {
   const receiptLines = (selectedOrder?.items ?? []).filter(
     (line) => line.item_id !== null && Number(line.quantity_outstanding) > 0,
   )
-  const selectedReceipt = useMemo(
+  const selectedReceiptSummary = useMemo(
     () =>
       notesQuery.data?.find((receipt) => receipt.id === selectedId) ??
       notesQuery.data?.[0],
     [notesQuery.data, selectedId],
   )
+  const receiptDetailsQuery = useQuery({
+    queryKey: ['goods-received-notes', selectedReceiptSummary?.id, 'detail'],
+    queryFn: ({ signal }) =>
+      getGoodsReceivedNote(selectedReceiptSummary!.id, signal),
+    enabled: Boolean(selectedReceiptSummary?.id),
+  })
+  const selectedReceipt = receiptDetailsQuery.data ?? selectedReceiptSummary
   const pendingCount = (notesQuery.data ?? []).filter(pendingNote).length
   const postedCount = (notesQuery.data ?? []).filter((note) => !pendingNote(note)).length
   const unitsByItemId = useMemo(
@@ -375,6 +383,11 @@ export function GoodsReceivingPage() {
       </div>
       {notice && <div className="workflow-notice" role="status">{notice}</div>}
       {actionError && <div className="workflow-error" role="alert">{actionError}</div>}
+      {receiptDetailsQuery.error && (
+        <div className="workflow-error" role="alert">
+          Could not load the selected GRN details: {receiptDetailsQuery.error.message}
+        </div>
+      )}
 
       <div className="workflow-metric-grid workflow-metric-grid--two">
         <div className="workflow-metric-card">
