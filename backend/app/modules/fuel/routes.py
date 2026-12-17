@@ -2,26 +2,48 @@ from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Request, status
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from app.db.session import get_db
 from app.modules.fuel.models import (
+    FuelAdjustment,
+    FuelAsset,
+    FuelIssue,
+    FuelIssueLine,
     FuelMeterReading,
     FuelPump,
     FuelPumpAssignment,
+    FuelReceipt,
+    FuelRequest,
+    FuelReversal,
     FuelStockMovement,
     FuelType,
 )
 from app.modules.fuel.schemas import (
+    FuelAdjustmentCreate,
+    FuelAdjustmentResponse,
+    FuelAssetCreate,
+    FuelAssetResponse,
     FuelAssignmentClose,
     FuelAssignmentCreate,
+    FuelDecision,
+    FuelIssueCreate,
+    FuelIssueLineCreate,
+    FuelIssueLineResponse,
+    FuelIssueResponse,
     FuelMeterReadingCreate,
     FuelMeterReadingResponse,
     FuelPumpAssignmentResponse,
     FuelPumpCreate,
     FuelPumpResponse,
     FuelPumpUpdate,
+    FuelReceiptCreate,
+    FuelReceiptResponse,
+    FuelRequestCreate,
+    FuelRequestResponse,
+    FuelReversalCreate,
+    FuelReversalResponse,
     FuelStockMovementResponse,
     FuelStorageRegister,
     FuelStorageUnitResponse,
@@ -40,6 +62,21 @@ from app.modules.fuel.service import (
     update_pump,
     update_storage,
 )
+from app.modules.fuel.workflow_service import (
+    add_issue_line,
+    create_adjustment,
+    create_asset,
+    create_issue,
+    create_receipt,
+    create_request,
+    create_reversal,
+    decide_correction,
+    decide_request,
+    get_receipt,
+    post_issue,
+    post_receipt,
+    receipt_response,
+)
 from app.modules.identity.dependencies import (
     AuthenticatedUser,
     require_any_permission,
@@ -52,6 +89,13 @@ FuelReader = Annotated[
     AuthenticatedUser, Depends(require_any_permission("fuel:read", "fuel:manage"))
 ]
 FuelManager = Annotated[AuthenticatedUser, Depends(require_permission("fuel:manage"))]
+FuelCorrectionApprover = Annotated[
+    AuthenticatedUser, Depends(require_permission("fuel:approve_corrections"))
+]
+FuelRequester = Annotated[AuthenticatedUser, Depends(require_permission("fuel:request"))]
+FuelRequestReviewer = Annotated[
+    AuthenticatedUser, Depends(require_permission("fuel:review_requests"))
+]
 Offset = Annotated[int, Query(ge=0)]
 Limit = Annotated[int, Query(ge=1, le=200)]
 
@@ -61,7 +105,17 @@ def _remote_address(request: Request) -> str | None:
 
 
 @router.get("/types", response_model=list[FuelTypeResponse])
-def fuel_types(session: DatabaseSession, actor: FuelReader) -> list[FuelType]:
+def fuel_types(
+    session: DatabaseSession,
+    actor: Annotated[
+        AuthenticatedUser,
+        Depends(
+            require_any_permission(
+                "fuel:read", "fuel:manage", "fuel:request", "fuel:review_requests"
+            )
+        ),
+    ],
+) -> list[FuelType]:
     return list(session.scalars(select(FuelType).order_by(FuelType.code)))
 
 
@@ -121,6 +175,269 @@ def storage_movements(
             .limit(limit)
         )
     )
+
+
+@router.get("/receipts", response_model=list[FuelReceiptResponse])
+def receipts(
+    session: DatabaseSession, actor: FuelReader, offset: Offset = 0, limit: Limit = 100
+) -> list[FuelReceiptResponse]:
+    records = session.scalars(
+        select(FuelReceipt).order_by(FuelReceipt.created_at.desc()).offset(offset).limit(limit)
+    )
+    return [receipt_response(session, receipt) for receipt in records]
+
+
+@router.post("/receipts", response_model=FuelReceiptResponse, status_code=status.HTTP_201_CREATED)
+def create_fuel_receipt(
+    payload: FuelReceiptCreate, request: Request, session: DatabaseSession, actor: FuelManager
+) -> FuelReceiptResponse:
+    return create_receipt(
+        session, payload, actor_id=actor.id, remote_address=_remote_address(request)
+    )
+
+
+@router.get("/receipts/{receipt_id}", response_model=FuelReceiptResponse)
+def fuel_receipt(
+    receipt_id: UUID, session: DatabaseSession, actor: FuelReader
+) -> FuelReceiptResponse:
+    return get_receipt(session, receipt_id)
+
+
+@router.post("/receipts/{receipt_id}/post", response_model=FuelReceiptResponse)
+def post_fuel_receipt(
+    receipt_id: UUID, request: Request, session: DatabaseSession, actor: FuelManager
+) -> FuelReceiptResponse:
+    return post_receipt(
+        session, receipt_id, actor_id=actor.id, remote_address=_remote_address(request)
+    )
+
+
+@router.get("/assets", response_model=list[FuelAssetResponse])
+def fuel_assets(
+    session: DatabaseSession,
+    actor: Annotated[
+        AuthenticatedUser,
+        Depends(
+            require_any_permission(
+                "fuel:read", "fuel:manage", "fuel:request", "fuel:review_requests"
+            )
+        ),
+    ],
+    offset: Offset = 0,
+    limit: Limit = 100,
+) -> list[FuelAsset]:
+    query = select(FuelAsset).order_by(FuelAsset.code)
+    if not any(
+        actor.has_permission(p) for p in ("fuel:read", "fuel:manage", "fuel:review_requests")
+    ):
+        query = query.where(
+            or_(
+                FuelAsset.department_id.is_(None), FuelAsset.department_id.in_(actor.department_ids)
+            )
+        )
+    return list(session.scalars(query.offset(offset).limit(limit)))
+
+
+@router.post("/assets", response_model=FuelAssetResponse, status_code=status.HTTP_201_CREATED)
+def register_fuel_asset(
+    payload: FuelAssetCreate, request: Request, session: DatabaseSession, actor: FuelManager
+) -> FuelAsset:
+    return create_asset(
+        session, payload, actor_id=actor.id, remote_address=_remote_address(request)
+    )
+
+
+@router.get("/requests", response_model=list[FuelRequestResponse])
+def fuel_requests(
+    session: DatabaseSession,
+    actor: Annotated[
+        AuthenticatedUser,
+        Depends(require_any_permission("fuel:request", "fuel:review_requests", "fuel:manage")),
+    ],
+    offset: Offset = 0,
+    limit: Limit = 100,
+) -> list[FuelRequest]:
+    query = select(FuelRequest).order_by(FuelRequest.created_at.desc())
+    if not actor.has_permission("fuel:review_requests") and not actor.has_permission("fuel:manage"):
+        query = query.where(FuelRequest.requested_by_id == actor.id)
+    return list(session.scalars(query.offset(offset).limit(limit)))
+
+
+@router.post("/requests", response_model=FuelRequestResponse, status_code=status.HTTP_201_CREATED)
+def submit_fuel_request(
+    payload: FuelRequestCreate, request: Request, session: DatabaseSession, actor: FuelRequester
+) -> FuelRequest:
+    return create_request(session, payload, actor=actor, remote_address=_remote_address(request))
+
+
+@router.post("/requests/{request_id}/decision", response_model=FuelRequestResponse)
+def review_fuel_request(
+    request_id: UUID,
+    payload: FuelDecision,
+    request: Request,
+    session: DatabaseSession,
+    actor: FuelRequestReviewer,
+) -> FuelRequest:
+    return decide_request(
+        session, request_id, payload, actor_id=actor.id, remote_address=_remote_address(request)
+    )
+
+
+@router.post("/issues", response_model=FuelIssueResponse, status_code=status.HTTP_201_CREATED)
+def create_fuel_issue(
+    payload: FuelIssueCreate, request: Request, session: DatabaseSession, actor: FuelManager
+) -> FuelIssue:
+    return create_issue(
+        session, payload, actor_id=actor.id, remote_address=_remote_address(request)
+    )
+
+
+@router.get("/issues", response_model=list[FuelIssueResponse])
+def fuel_issues(
+    session: DatabaseSession, actor: FuelReader, offset: Offset = 0, limit: Limit = 100
+) -> list[FuelIssue]:
+    return list(
+        session.scalars(
+            select(FuelIssue).order_by(FuelIssue.created_at.desc()).offset(offset).limit(limit)
+        )
+    )
+
+
+@router.get("/issues/{issue_id}/lines", response_model=list[FuelIssueLineResponse])
+def fuel_issue_lines(
+    issue_id: UUID, session: DatabaseSession, actor: FuelReader
+) -> list[FuelIssueLine]:
+    return list(
+        session.scalars(
+            select(FuelIssueLine)
+            .where(FuelIssueLine.issue_id == issue_id)
+            .order_by(FuelIssueLine.line_number)
+        )
+    )
+
+
+@router.post(
+    "/issues/{issue_id}/lines",
+    response_model=FuelIssueLineResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+def create_fuel_issue_line(
+    issue_id: UUID,
+    payload: FuelIssueLineCreate,
+    request: Request,
+    session: DatabaseSession,
+    actor: FuelManager,
+) -> FuelIssueLine:
+    return add_issue_line(
+        session, issue_id, payload, actor_id=actor.id, remote_address=_remote_address(request)
+    )
+
+
+@router.post("/issues/{issue_id}/post", response_model=FuelIssueResponse)
+def post_fuel_issue(
+    issue_id: UUID, request: Request, session: DatabaseSession, actor: FuelManager
+) -> FuelIssue:
+    return post_issue(session, issue_id, actor_id=actor.id, remote_address=_remote_address(request))
+
+
+@router.post(
+    "/adjustments", response_model=FuelAdjustmentResponse, status_code=status.HTTP_201_CREATED
+)
+def submit_adjustment(
+    payload: FuelAdjustmentCreate, request: Request, session: DatabaseSession, actor: FuelManager
+) -> FuelAdjustment:
+    return create_adjustment(
+        session, payload, actor_id=actor.id, remote_address=_remote_address(request)
+    )
+
+
+@router.get("/adjustments", response_model=list[FuelAdjustmentResponse])
+def fuel_adjustments(
+    session: DatabaseSession,
+    actor: Annotated[
+        AuthenticatedUser,
+        Depends(require_any_permission("fuel:read", "fuel:manage", "fuel:approve_corrections")),
+    ],
+    offset: Offset = 0,
+    limit: Limit = 100,
+) -> list[FuelAdjustment]:
+    return list(
+        session.scalars(
+            select(FuelAdjustment)
+            .order_by(FuelAdjustment.created_at.desc())
+            .offset(offset)
+            .limit(limit)
+        )
+    )
+
+
+@router.post("/adjustments/{correction_id}/decision", response_model=FuelAdjustmentResponse)
+def decide_adjustment(
+    correction_id: UUID,
+    payload: FuelDecision,
+    request: Request,
+    session: DatabaseSession,
+    actor: FuelCorrectionApprover,
+) -> FuelAdjustment:
+    result = decide_correction(
+        session,
+        FuelAdjustment,
+        correction_id,
+        payload,
+        actor_id=actor.id,
+        remote_address=_remote_address(request),
+    )
+    assert isinstance(result, FuelAdjustment)
+    return result
+
+
+@router.post("/reversals", response_model=FuelReversalResponse, status_code=status.HTTP_201_CREATED)
+def submit_reversal(
+    payload: FuelReversalCreate, request: Request, session: DatabaseSession, actor: FuelManager
+) -> FuelReversal:
+    return create_reversal(
+        session, payload, actor_id=actor.id, remote_address=_remote_address(request)
+    )
+
+
+@router.get("/reversals", response_model=list[FuelReversalResponse])
+def fuel_reversals(
+    session: DatabaseSession,
+    actor: Annotated[
+        AuthenticatedUser,
+        Depends(require_any_permission("fuel:read", "fuel:manage", "fuel:approve_corrections")),
+    ],
+    offset: Offset = 0,
+    limit: Limit = 100,
+) -> list[FuelReversal]:
+    return list(
+        session.scalars(
+            select(FuelReversal)
+            .order_by(FuelReversal.created_at.desc())
+            .offset(offset)
+            .limit(limit)
+        )
+    )
+
+
+@router.post("/reversals/{correction_id}/decision", response_model=FuelReversalResponse)
+def decide_reversal(
+    correction_id: UUID,
+    payload: FuelDecision,
+    request: Request,
+    session: DatabaseSession,
+    actor: FuelCorrectionApprover,
+) -> FuelReversal:
+    result = decide_correction(
+        session,
+        FuelReversal,
+        correction_id,
+        payload,
+        actor_id=actor.id,
+        remote_address=_remote_address(request),
+    )
+    assert isinstance(result, FuelReversal)
+    return result
 
 
 @router.get("/pumps", response_model=list[FuelPumpResponse])

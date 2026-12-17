@@ -9,6 +9,7 @@ from sqlalchemy import (
     CheckConstraint,
     Date,
     DateTime,
+    FetchedValue,
     ForeignKey,
     ForeignKeyConstraint,
     Index,
@@ -17,6 +18,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     func,
+    text,
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -133,6 +135,14 @@ class FuelReceipt(AuditedEntity):
         UniqueConstraint("client_transaction_id", name="fuel_receipt_client_transaction"),
         CheckConstraint("status IN ('draft', 'posted', 'cancelled')", name="status_valid"),
         CheckConstraint("status != 'posted' OR posted_at IS NOT NULL", name="posted_has_timestamp"),
+        CheckConstraint(
+            "status != 'posted' OR (supplier_id IS NOT NULL AND fuel_type_id IS NOT NULL "
+            "AND delivery_reference IS NOT NULL AND litres_received IS NOT NULL)",
+            name="posted_has_delivery_details",
+        ),
+        CheckConstraint(
+            "litres_received IS NULL OR litres_received > 0", name="litres_received_positive"
+        ),
     )
 
     reference: Mapped[str] = mapped_column(String(100), nullable=False)
@@ -140,6 +150,11 @@ class FuelReceipt(AuditedEntity):
     supplier_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("suppliers.id", ondelete="RESTRICT"), index=True
     )
+    fuel_type_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("fuel_types.id", ondelete="RESTRICT"), index=True
+    )
+    delivery_reference: Mapped[str | None] = mapped_column(String(150))
+    litres_received: Mapped[Decimal | None] = mapped_column(Numeric(20, 6))
     purchase_order_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("purchase_orders.id", ondelete="RESTRICT"), index=True
     )
@@ -362,6 +377,15 @@ class FuelAdjustment(AuditedEntity):
         ),
         UniqueConstraint("reference", name="fuel_adjustment_reference"),
         CheckConstraint("litres_delta != 0", name="delta_nonzero"),
+        CheckConstraint(
+            "adjustment_type IN ('opening', 'adjustment', 'loss', 'spillage')",
+            name="adjustment_type_valid",
+        ),
+        CheckConstraint(
+            "(adjustment_type != 'opening' OR litres_delta > 0) AND "
+            "(adjustment_type NOT IN ('loss', 'spillage') OR litres_delta < 0)",
+            name="adjustment_type_sign",
+        ),
         CheckConstraint("length(trim(reason)) > 0", name="reason_nonempty"),
         CheckConstraint(
             "status IN ('draft', 'submitted', 'approved', 'rejected', 'posted')",
@@ -372,10 +396,18 @@ class FuelAdjustment(AuditedEntity):
             "(approved_by_id IS NOT NULL AND approved_at IS NOT NULL)",
             name="approval_required",
         ),
+        CheckConstraint(
+            "status NOT IN ('approved', 'posted') OR "
+            "(created_by_id IS NOT NULL AND approved_by_id != created_by_id)",
+            name="independent_approver",
+        ),
         CheckConstraint("status != 'posted' OR posted_at IS NOT NULL", name="posted_has_timestamp"),
     )
 
     reference: Mapped[str] = mapped_column(String(100), nullable=False)
+    adjustment_type: Mapped[str] = mapped_column(
+        String(20), nullable=False, server_default="adjustment"
+    )
     storage_unit_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("fuel_storage_units.id", ondelete="RESTRICT"), nullable=False, index=True
     )
@@ -393,7 +425,13 @@ class FuelAdjustment(AuditedEntity):
 class FuelReversal(AuditedEntity):
     __tablename__ = "fuel_reversals"
     __table_args__ = (
-        UniqueConstraint("original_movement_id", name="fuel_reversal_original"),
+        Index(
+            "uq_fuel_reversal_active_original",
+            "original_movement_id",
+            unique=True,
+            postgresql_where=text("status != 'rejected'"),
+            sqlite_where=text("status != 'rejected'"),
+        ),
         CheckConstraint("length(trim(reason)) > 0", name="reason_nonempty"),
         CheckConstraint(
             "status IN ('draft', 'submitted', 'approved', 'rejected', 'posted')",
@@ -403,6 +441,11 @@ class FuelReversal(AuditedEntity):
             "status NOT IN ('approved', 'posted') OR "
             "(approved_by_id IS NOT NULL AND approved_at IS NOT NULL)",
             name="approval_required",
+        ),
+        CheckConstraint(
+            "status NOT IN ('approved', 'posted') OR "
+            "(created_by_id IS NOT NULL AND approved_by_id != created_by_id)",
+            name="independent_approver",
         ),
         CheckConstraint("status != 'posted' OR posted_at IS NOT NULL", name="posted_has_timestamp"),
     )
@@ -423,6 +466,17 @@ class FuelStockMovement(ImmutableAuditedEntity):
     __tablename__ = "fuel_stock_movements"
     __table_args__ = (
         CheckConstraint("litres_delta != 0", name="delta_nonzero"),
+        UniqueConstraint("transaction_reference", name="fuel_movement_transaction_reference"),
+        CheckConstraint(
+            "movement_type IN ('opening', 'receipt', 'issue', 'adjustment', "
+            "'loss', 'spillage', 'reversal')",
+            name="movement_type_valid",
+        ),
+        CheckConstraint(
+            "previous_balance >= 0 AND new_balance >= 0 "
+            "AND new_balance = previous_balance + litres_delta",
+            name="balances_valid",
+        ),
         CheckConstraint(
             "(CASE WHEN receipt_line_id IS NOT NULL THEN 1 ELSE 0 END + "
             "CASE WHEN issue_line_id IS NOT NULL THEN 1 ELSE 0 END + "
@@ -445,6 +499,27 @@ class FuelStockMovement(ImmutableAuditedEntity):
 
     storage_unit_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("fuel_storage_units.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    fuel_type_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("fuel_types.id", ondelete="RESTRICT"),
+        nullable=False,
+        index=True,
+        server_default=FetchedValue(),
+    )
+    transaction_reference: Mapped[str] = mapped_column(
+        String(64), nullable=False, server_default=FetchedValue()
+    )
+    related_transaction_reference: Mapped[str] = mapped_column(
+        String(100), nullable=False, server_default=FetchedValue()
+    )
+    movement_type: Mapped[str] = mapped_column(
+        String(20), nullable=False, server_default=FetchedValue()
+    )
+    previous_balance: Mapped[Decimal] = mapped_column(
+        Numeric(20, 6), nullable=False, server_default=FetchedValue()
+    )
+    new_balance: Mapped[Decimal] = mapped_column(
+        Numeric(20, 6), nullable=False, server_default=FetchedValue()
     )
     created_by_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("users.id", ondelete="RESTRICT"), nullable=False, index=True

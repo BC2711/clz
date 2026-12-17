@@ -71,20 +71,35 @@ class FuelAssetCreate(FuelSchema):
     department_id: UUID | None = None
 
 
-class FuelReceiptCreate(FuelSchema):
-    reference: Code
-    client_transaction_id: UUID | None = None
-    supplier_id: UUID | None = None
-    purchase_order_id: UUID | None = None
-    goods_received_note_id: UUID | None = None
-    received_at: AwareDatetime
-    notes: str | None = None
-
-
 class FuelReceiptLineCreate(FuelSchema):
     storage_unit_id: UUID
     line_number: Annotated[int, Field(gt=0)]
     litres: PositiveLitres
+
+
+class FuelReceiptAllocation(FuelSchema):
+    storage_unit_id: UUID
+    litres: PositiveLitres
+
+
+class FuelReceiptCreate(FuelSchema):
+    reference: Code
+    client_transaction_id: UUID | None = None
+    supplier_id: UUID
+    delivery_reference: Annotated[str, Field(min_length=1, max_length=150, pattern=r".*\S.*")]
+    fuel_type_id: UUID
+    litres_received: PositiveLitres
+    received_at: AwareDatetime
+    notes: str | None = None
+    lines: Annotated[list[FuelReceiptAllocation], Field(min_length=1)]
+
+    @model_validator(mode="after")
+    def validate_allocations(self) -> FuelReceiptCreate:
+        if sum((line.litres for line in self.lines), Decimal("0")) != self.litres_received:
+            raise ValueError("Allocated litres must equal the delivery quantity.")
+        if len({line.storage_unit_id for line in self.lines}) != len(self.lines):
+            raise ValueError("Each drum may appear only once per receipt.")
+        return self
 
 
 class FuelRequestCreate(FuelSchema):
@@ -151,6 +166,7 @@ class FuelAdjustmentCreate(FuelSchema):
     reference: Code
     storage_unit_id: UUID
     reconciliation_id: UUID | None = None
+    adjustment_type: Literal["opening", "adjustment", "loss", "spillage"] = "adjustment"
     litres_delta: SignedLitres
     reason: Reason
 
@@ -158,6 +174,10 @@ class FuelAdjustmentCreate(FuelSchema):
     def validate_delta(self) -> FuelAdjustmentCreate:
         if self.litres_delta == 0:
             raise ValueError("Adjustment must be nonzero.")
+        if self.adjustment_type == "opening" and self.litres_delta < 0:
+            raise ValueError("An opening balance must be positive.")
+        if self.adjustment_type in {"loss", "spillage"} and self.litres_delta > 0:
+            raise ValueError("Loss and spillage quantities must be negative.")
         return self
 
 
@@ -169,6 +189,14 @@ class FuelReversalCreate(FuelSchema):
 class FuelStockMovementResponse(FuelSchema):
     id: UUID
     storage_unit_id: UUID
+    fuel_type_id: UUID
+    transaction_reference: str
+    related_transaction_reference: str
+    movement_type: Literal[
+        "opening", "receipt", "issue", "adjustment", "loss", "spillage", "reversal"
+    ]
+    previous_balance: Decimal
+    new_balance: Decimal
     receipt_line_id: UUID | None
     issue_line_id: UUID | None
     adjustment_id: UUID | None
@@ -216,11 +244,20 @@ class FuelAssetResponse(FuelAssetCreate):
     is_active: bool
 
 
-class FuelReceiptResponse(FuelReceiptCreate):
+class FuelReceiptResponse(FuelSchema):
     id: UUID
+    reference: str
+    client_transaction_id: UUID | None
+    supplier_id: UUID | None
+    delivery_reference: str | None
+    fuel_type_id: UUID | None
+    litres_received: Decimal | None
+    received_at: datetime
+    notes: str | None
     received_by_id: UUID
     status: Literal["draft", "posted", "cancelled"]
     posted_at: datetime | None
+    lines: list[FuelReceiptLineResponse]
 
 
 class FuelReceiptLineResponse(FuelReceiptLineCreate):
@@ -340,3 +377,14 @@ class FuelReversalResponse(FuelReversalCreate):
     approved_by_id: UUID | None
     approved_at: datetime | None
     posted_at: datetime | None
+
+
+class FuelDecision(FuelSchema):
+    decision: Literal["approved", "rejected"]
+    comments: str | None = None
+
+    @model_validator(mode="after")
+    def require_rejection_reason(self) -> FuelDecision:
+        if self.decision == "rejected" and not (self.comments or "").strip():
+            raise ValueError("A rejection reason is required.")
+        return self

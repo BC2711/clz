@@ -1,7 +1,7 @@
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import pytest
 from fastapi.testclient import TestClient
@@ -24,10 +24,19 @@ from app.modules.fuel.models import (
     FuelStockMovement,
     FuelType,
 )
-from app.modules.identity.models import Department, Permission, Role, RolePermission, User, UserRole
+from app.modules.identity.models import (
+    Department,
+    Permission,
+    Role,
+    RolePermission,
+    User,
+    UserDepartment,
+    UserRole,
+)
 from app.modules.identity.policies import ROLE_NAMES, ROLE_PERMISSIONS, PermissionCode, RoleCode
 from app.modules.identity.security import hash_password
 from app.modules.platform.models import AuditLog
+from app.modules.procurement.models import Supplier
 
 PASSWORD = "Fuel-Test-Passphrase-123"
 
@@ -56,6 +65,10 @@ def fuel_api(
             session.add(fuel)
             session.flush()
             ids[code] = fuel.id
+        supplier = Supplier(code="FUEL-SUPPLIER", name="Fuel supplier")
+        session.add(supplier)
+        session.flush()
+        ids["supplier"] = supplier.id
         permissions = {code: Permission(code=code.value) for code in PermissionCode}
         session.add_all(permissions.values())
         session.flush()
@@ -74,6 +87,11 @@ def fuel_api(
                 RolePermission(role_id=role.id, permission_id=permissions[permission].id)
                 for permission in ROLE_PERMISSIONS[role_code]
             )
+        department = Department(code="FUEL-DEP", name="Fuel department")
+        session.add(department)
+        session.flush()
+        ids["department"] = department.id
+        session.add(UserDepartment(user_id=ids["department_user"], department_id=department.id))
         session.commit()
 
     def override_db() -> Iterator[Session]:
@@ -157,6 +175,12 @@ def test_storage_permissions_capacity_balance_and_history(fuel_api) -> None:
         session.add(
             FuelStockMovement(
                 storage_unit_id=UUID(first["id"]),
+                fuel_type_id=ids["diesel"],
+                transaction_reference=f"FUEL-{uuid4().hex}",
+                related_transaction_reference="RCPT",
+                movement_type="receipt",
+                previous_balance=Decimal("0"),
+                new_balance=Decimal("3.250000"),
                 receipt_line_id=line.id,
                 litres_delta=Decimal("3.250000"),
                 created_by_id=ids["stores"],
@@ -174,6 +198,225 @@ def test_storage_permissions_capacity_balance_and_history(fuel_api) -> None:
         json={"capacity_litres": "2"},
     )
     assert too_small.status_code == 422
+
+
+def test_receipt_posting_is_atomic_and_rejects_duplicate_and_mixed_fuel(fuel_api) -> None:
+    client, _, ids = fuel_api
+    headers = _headers(client)
+    first = _storage(client, headers, ids["diesel"], "RECEIPT-1")
+    second = _storage(client, headers, ids["diesel"], "RECEIPT-2")
+    petrol = _storage(client, headers, ids["petrol"], "RECEIPT-PETROL")
+    payload = {
+        "reference": "DELIVERY-1",
+        "supplier_id": str(ids["supplier"]),
+        "delivery_reference": "NOTE-1",
+        "fuel_type_id": str(ids["diesel"]),
+        "litres_received": "12.5",
+        "received_at": datetime.now(UTC).isoformat(),
+        "lines": [
+            {"storage_unit_id": first["id"], "litres": "5"},
+            {"storage_unit_id": second["id"], "litres": "7.5"},
+        ],
+    }
+    bad = {**payload, "lines": [payload["lines"][0]]}
+    assert client.post("/api/v1/fuel/receipts", headers=headers, json=bad).status_code == 422
+    mixed = {**payload, "lines": [{"storage_unit_id": petrol["id"], "litres": "12.5"}]}
+    assert client.post("/api/v1/fuel/receipts", headers=headers, json=mixed).status_code == 422
+    created = client.post("/api/v1/fuel/receipts", headers=headers, json=payload)
+    assert created.status_code == 201, created.text
+    receipt_id = created.json()["id"]
+    assert created.json()["status"] == "draft"
+    posted = client.post(f"/api/v1/fuel/receipts/{receipt_id}/post", headers=headers)
+    assert posted.status_code == 200, posted.text
+    assert posted.json()["status"] == "posted"
+    assert (
+        client.post(f"/api/v1/fuel/receipts/{receipt_id}/post", headers=headers).status_code == 409
+    )
+    for drum, quantity in ((first, "5"), (second, "7.5")):
+        history = client.get(
+            f"/api/v1/fuel/storage-units/{drum['id']}/movements", headers=headers
+        ).json()
+        assert len(history) == 1
+        assert history[0]["movement_type"] == "receipt"
+        assert history[0]["related_transaction_reference"] == "DELIVERY-1"
+        assert Decimal(history[0]["previous_balance"]) == 0
+        assert Decimal(history[0]["new_balance"]) == Decimal(quantity)
+
+
+def test_approved_corrections_require_another_user_and_are_auditable(fuel_api) -> None:
+    client, _, ids = fuel_api
+    stores = _headers(client)
+    admin = _headers(client, RoleCode.SYSTEM_ADMINISTRATOR)
+    drum = _storage(client, stores, ids["diesel"], "CORRECTION-1")
+    opening = client.post(
+        "/api/v1/fuel/adjustments",
+        headers=admin,
+        json={
+            "reference": "OPENING-1",
+            "storage_unit_id": drum["id"],
+            "adjustment_type": "opening",
+            "litres_delta": "10",
+            "reason": "Initial count",
+        },
+    )
+    assert opening.status_code == 201, opening.text
+    endpoint = f"/api/v1/fuel/adjustments/{opening.json()['id']}/decision"
+    assert client.post(endpoint, headers=stores, json={"decision": "approved"}).status_code == 403
+    assert client.post(endpoint, headers=admin, json={"decision": "approved"}).status_code == 403
+    loss = client.post(
+        "/api/v1/fuel/adjustments",
+        headers=stores,
+        json={
+            "reference": "OPENING-2",
+            "storage_unit_id": drum["id"],
+            "adjustment_type": "opening",
+            "litres_delta": "10",
+            "reason": "Initial count",
+        },
+    )
+    assert loss.status_code == 201, loss.text
+    approved = client.post(
+        f"/api/v1/fuel/adjustments/{loss.json()['id']}/decision",
+        headers=admin,
+        json={"decision": "approved"},
+    )
+    assert approved.status_code == 200, approved.text
+    history = client.get(
+        f"/api/v1/fuel/storage-units/{drum['id']}/movements", headers=stores
+    ).json()
+    assert len(history) == 1
+    assert history[0]["movement_type"] == "opening"
+    reversal = client.post(
+        "/api/v1/fuel/reversals",
+        headers=stores,
+        json={"original_movement_id": history[0]["id"], "reason": "Incorrect count"},
+    )
+    assert reversal.status_code == 201, reversal.text
+    rejected = client.post(
+        f"/api/v1/fuel/reversals/{reversal.json()['id']}/decision",
+        headers=admin,
+        json={"decision": "rejected", "comments": "Clarification required"},
+    )
+    assert rejected.status_code == 200, rejected.text
+    reversal = client.post(
+        "/api/v1/fuel/reversals",
+        headers=stores,
+        json={"original_movement_id": history[0]["id"], "reason": "Corrected count"},
+    )
+    assert reversal.status_code == 201, reversal.text
+    result = client.post(
+        f"/api/v1/fuel/reversals/{reversal.json()['id']}/decision",
+        headers=admin,
+        json={"decision": "approved"},
+    )
+    assert result.status_code == 200, result.text
+    detail = client.get(f"/api/v1/fuel/storage-units/{drum['id']}", headers=stores)
+    assert Decimal(detail.json()["balance_litres"]) == 0
+
+
+def test_request_approval_and_issue_enforce_remaining_quantity(fuel_api) -> None:
+    client, _, ids = fuel_api
+    stores = _headers(client)
+    admin = _headers(client, RoleCode.SYSTEM_ADMINISTRATOR)
+    requester = _headers(client, RoleCode.DEPARTMENT_USER)
+    drum = _storage(client, stores, ids["diesel"], "ISSUE-DRUM")
+    asset = client.post(
+        "/api/v1/fuel/assets",
+        headers=stores,
+        json={
+            "code": "V-1",
+            "name": "Vehicle",
+            "asset_type": "vehicle",
+            "department_id": str(ids["department"]),
+        },
+    )
+    assert asset.status_code == 201, asset.text
+    opening = client.post(
+        "/api/v1/fuel/adjustments",
+        headers=stores,
+        json={
+            "reference": "ISSUE-OPENING",
+            "storage_unit_id": drum["id"],
+            "adjustment_type": "opening",
+            "litres_delta": "20",
+            "reason": "Initial count",
+        },
+    ).json()
+    assert (
+        client.post(
+            f"/api/v1/fuel/adjustments/{opening['id']}/decision",
+            headers=admin,
+            json={"decision": "approved"},
+        ).status_code
+        == 200
+    )
+    request = client.post(
+        "/api/v1/fuel/requests",
+        headers=requester,
+        json={
+            "reference": "REQ-1",
+            "department_id": str(ids["department"]),
+            "asset_id": asset.json()["id"],
+            "fuel_type_id": str(ids["diesel"]),
+            "litres_requested": "7",
+            "destination": "Depot",
+            "purpose": "Trip",
+            "required_date": datetime.now(UTC).date().isoformat(),
+        },
+    )
+    assert request.status_code == 201, request.text
+    request_id = request.json()["id"]
+    assert (
+        client.post(
+            f"/api/v1/fuel/requests/{request_id}/decision",
+            headers=admin,
+            json={"decision": "approved"},
+        ).status_code
+        == 200
+    )
+    for index, (quantity, status_code) in enumerate((("5", 200), ("3", 409)), 1):
+        issue = client.post(
+            "/api/v1/fuel/issues",
+            headers=stores,
+            json={"reference": f"ISSUE-{index}", "request_id": request_id},
+        )
+        assert issue.status_code == 201, issue.text
+        issue_id = issue.json()["id"]
+        line = client.post(
+            f"/api/v1/fuel/issues/{issue_id}/lines",
+            headers=stores,
+            json={
+                "storage_unit_id": drum["id"],
+                "line_number": 1,
+                "litres": quantity,
+                "measurement_method": "manual",
+                "manual_reason": "Manual measure",
+            },
+        )
+        assert line.status_code == 201, line.text
+        posted = client.post(f"/api/v1/fuel/issues/{issue_id}/post", headers=stores)
+        assert posted.status_code == status_code, posted.text
+    detail = client.get(f"/api/v1/fuel/storage-units/{drum['id']}", headers=stores)
+    assert Decimal(detail.json()["balance_litres"]) == Decimal("15")
+    history = client.get(
+        f"/api/v1/fuel/storage-units/{drum['id']}/movements", headers=stores
+    ).json()
+    issued_movement = next(item for item in history if item["movement_type"] == "issue")
+    reversal = client.post(
+        "/api/v1/fuel/reversals",
+        headers=stores,
+        json={"original_movement_id": issued_movement["id"], "reason": "Incorrect issue"},
+    )
+    assert reversal.status_code == 201, reversal.text
+    assert (
+        client.post(
+            f"/api/v1/fuel/reversals/{reversal.json()['id']}/decision",
+            headers=admin,
+            json={"decision": "approved"},
+        ).status_code
+        == 200
+    )
+    assert client.post(f"/api/v1/fuel/issues/{issue_id}/post", headers=stores).status_code == 200
 
 
 def test_assignment_history_prevents_overlap_mixing_and_inactive_use(fuel_api) -> None:

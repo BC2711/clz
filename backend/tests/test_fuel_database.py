@@ -6,6 +6,7 @@ from decimal import Decimal
 from threading import Barrier
 
 import pytest
+from fastapi import HTTPException
 from pydantic import ValidationError
 from sqlalchemy import create_engine, select, text
 from sqlalchemy.engine import make_url
@@ -31,11 +32,27 @@ from app.modules.fuel.models import (
     FuelType,
 )
 from app.modules.fuel.schemas import (
+    FuelAdjustmentCreate,
+    FuelDecision,
+    FuelIssueCreate,
     FuelIssueLineCreate,
     FuelPumpAssignmentCreate,
+    FuelReceiptCreate,
+    FuelReversalCreate,
     FuelStorageUnitCreate,
 )
+from app.modules.fuel.workflow_service import (
+    add_issue_line,
+    create_adjustment,
+    create_issue,
+    create_receipt,
+    create_reversal,
+    decide_correction,
+    post_issue,
+    post_receipt,
+)
 from app.modules.identity.models import Department, Permission, Role, RolePermission, User
+from app.modules.procurement.models import Supplier
 
 
 def test_fuel_schemas_validate_unknowns_and_manual_readings() -> None:
@@ -90,7 +107,18 @@ def _setup_storage(session: Session) -> tuple[User, FuelStorageUnit]:
 
 def _receipt(session: Session, user: User, storage: FuelStorageUnit, litres: str) -> None:
     now = datetime.now(UTC)
-    receipt = FuelReceipt(reference=uuid.uuid4().hex, received_by_id=user.id, received_at=now)
+    supplier = Supplier(code=uuid.uuid4().hex, name="Fuel supplier")
+    session.add(supplier)
+    session.flush()
+    receipt = FuelReceipt(
+        reference=uuid.uuid4().hex,
+        received_by_id=user.id,
+        received_at=now,
+        supplier_id=supplier.id,
+        fuel_type_id=storage.fuel_type_id,
+        delivery_reference=uuid.uuid4().hex,
+        litres_received=Decimal(litres),
+    )
     session.add(receipt)
     session.flush()
     line = FuelReceiptLine(
@@ -116,6 +144,9 @@ def _adjustment(
     session: Session, user: User, storage: FuelStorageUnit, litres: str
 ) -> FuelAdjustment:
     now = datetime.now(UTC)
+    creator = User(username=uuid.uuid4().hex, display_name="Creator", password_hash="unused")
+    session.add(creator)
+    session.flush()
     adjustment = FuelAdjustment(
         reference=uuid.uuid4().hex,
         storage_unit_id=storage.id,
@@ -123,6 +154,7 @@ def _adjustment(
         reason="Test adjustment",
         status="posted",
         approved_by_id=user.id,
+        created_by_id=creator.id,
         approved_at=now,
         posted_at=now,
     )
@@ -184,11 +216,15 @@ def test_postgres_ledger_guards_and_reversal(pg_engine) -> None:
             )
             session.flush()
         now = datetime.now(UTC)
+        creator = User(username=uuid.uuid4().hex, display_name="Creator", password_hash="unused")
+        session.add(creator)
+        session.flush()
         reversal = FuelReversal(
             original_movement_id=movement.id,
             reason="Correct duplicate receipt",
             status="posted",
             approved_by_id=user.id,
+            created_by_id=creator.id,
             approved_at=now,
             posted_at=now,
         )
@@ -544,3 +580,156 @@ def test_postgres_concurrent_withdrawals_cannot_overdraw(pg_engine) -> None:
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         assert sorted(pool.map(withdraw, adjustment_ids)) == ["posted", "rejected"]
+
+
+def test_postgres_receipt_posting_is_atomic_and_serialized(pg_engine) -> None:
+    with Session(pg_engine, expire_on_commit=False) as session:
+        user, first = _setup_storage(session)
+        second = FuelStorageUnit(
+            code=uuid.uuid4().hex, fuel_type_id=first.fuel_type_id, location="Test"
+        )
+        supplier = Supplier(code=uuid.uuid4().hex, name="Supplier")
+        session.add_all([second, supplier])
+        session.flush()
+        units = sorted([first, second], key=lambda unit: unit.id)
+        units[1].capacity_litres = Decimal("2")
+        units[1].capacity_verified_at = datetime.now(UTC)
+        units[1].capacity_verified_by_id = user.id
+        session.commit()
+        user_id = user.id
+        storage_ids = [unit.id for unit in units]
+        payload = FuelReceiptCreate(
+            reference=uuid.uuid4().hex,
+            supplier_id=supplier.id,
+            delivery_reference="NOTE",
+            fuel_type_id=first.fuel_type_id,
+            litres_received=Decimal("10"),
+            received_at=datetime.now(UTC),
+            lines=[{"storage_unit_id": unit.id, "litres": "5"} for unit in units],
+        )
+        receipt = create_receipt(session, payload, actor_id=user_id, remote_address=None)
+        receipt_id = receipt.id
+        with pytest.raises(HTTPException, match="409"):
+            post_receipt(session, receipt_id, actor_id=user_id, remote_address=None)
+        session.rollback()
+        assert session.get(FuelReceipt, receipt_id).status == "draft"
+        assert not list(
+            session.scalars(
+                select(FuelStockMovement).where(FuelStockMovement.storage_unit_id.in_(storage_ids))
+            )
+        )
+        units[1].capacity_litres = Decimal("20")
+        session.commit()
+
+    barrier = Barrier(2)
+
+    def post() -> str:
+        with Session(pg_engine, expire_on_commit=False) as session:
+            barrier.wait(timeout=10)
+            try:
+                post_receipt(session, receipt_id, actor_id=user_id, remote_address=None)
+                return "posted"
+            except HTTPException as exc:
+                assert exc.status_code == 409
+                return "rejected"
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert sorted(pool.map(lambda _: post(), range(2))) == ["posted", "rejected"]
+    with Session(pg_engine) as session:
+        movements = list(
+            session.scalars(
+                select(FuelStockMovement).where(FuelStockMovement.storage_unit_id.in_(storage_ids))
+            )
+        )
+        assert len(movements) == 2
+        assert all(m.previous_balance == 0 and m.new_balance == 5 for m in movements)
+
+
+def test_postgres_services_post_opening_issue_and_reversal(pg_engine) -> None:
+    with Session(pg_engine, expire_on_commit=False) as session:
+        user, storage = _setup_storage(session)
+        approver = User(username=uuid.uuid4().hex, display_name="Approver", password_hash="unused")
+        department = Department(code=uuid.uuid4().hex, name="Test")
+        asset = FuelAsset(code=uuid.uuid4().hex, name="Vehicle", asset_type="vehicle")
+        session.add_all([approver, department, asset])
+        session.flush()
+        request = FuelRequest(
+            reference=uuid.uuid4().hex,
+            department_id=department.id,
+            asset_id=asset.id,
+            fuel_type_id=storage.fuel_type_id,
+            requested_by_id=user.id,
+            litres_requested=5,
+            destination="Depot",
+            purpose="Test",
+            required_date=datetime.now(UTC).date(),
+            status="approved",
+            decided_by_id=approver.id,
+            decided_at=datetime.now(UTC),
+        )
+        session.add(request)
+        session.commit()
+        correction = create_adjustment(
+            session,
+            FuelAdjustmentCreate(
+                reference=uuid.uuid4().hex,
+                storage_unit_id=storage.id,
+                adjustment_type="opening",
+                litres_delta=10,
+                reason="Count",
+            ),
+            actor_id=user.id,
+            remote_address=None,
+        )
+        decide_correction(
+            session,
+            FuelAdjustment,
+            correction.id,
+            FuelDecision(decision="approved"),
+            actor_id=approver.id,
+            remote_address=None,
+        )
+        issue = create_issue(
+            session,
+            FuelIssueCreate(reference=uuid.uuid4().hex, request_id=request.id),
+            actor_id=user.id,
+            remote_address=None,
+        )
+        line = add_issue_line(
+            session,
+            issue.id,
+            FuelIssueLineCreate(
+                storage_unit_id=storage.id,
+                line_number=1,
+                litres=5,
+                measurement_method="manual",
+                manual_reason="Manual measure",
+            ),
+            actor_id=user.id,
+            remote_address=None,
+        )
+        post_issue(session, issue.id, actor_id=user.id, remote_address=None)
+        movement = session.scalar(
+            select(FuelStockMovement).where(FuelStockMovement.issue_line_id == line.id)
+        )
+        assert (
+            movement is not None and movement.previous_balance == 10 and movement.new_balance == 5
+        )
+        reversal = create_reversal(
+            session,
+            FuelReversalCreate(original_movement_id=movement.id, reason="Incorrect issue"),
+            actor_id=user.id,
+            remote_address=None,
+        )
+        decide_correction(
+            session,
+            FuelReversal,
+            reversal.id,
+            FuelDecision(decision="approved"),
+            actor_id=approver.id,
+            remote_address=None,
+        )
+        result = session.scalar(
+            select(FuelStockMovement).where(FuelStockMovement.reversal_id == reversal.id)
+        )
+        assert result is not None and result.previous_balance == 5 and result.new_balance == 10

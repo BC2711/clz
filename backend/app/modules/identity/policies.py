@@ -12,6 +12,9 @@ class RoleCode(StrEnum):
 class PermissionCode(StrEnum):
     FUEL_READ = "fuel:read"
     FUEL_MANAGE = "fuel:manage"
+    FUEL_REQUEST = "fuel:request"
+    FUEL_REVIEW_REQUESTS = "fuel:review_requests"
+    FUEL_APPROVE_CORRECTIONS = "fuel:approve_corrections"
     INVENTORY_READ = "inventory:read"
     INVENTORY_SEARCH = "inventory:search"
     INVENTORY_MANAGE = "inventory:manage"
@@ -84,6 +87,7 @@ ROLE_PERMISSIONS: dict[RoleCode, frozenset[PermissionCode]] = {
     ),
     RoleCode.PROCUREMENT: frozenset(
         {
+            PermissionCode.FUEL_REVIEW_REQUESTS,
             PermissionCode.REQUISITIONS_READ,
             PermissionCode.REQUISITIONS_REVIEW,
             PermissionCode.LOW_STOCK_READ,
@@ -106,6 +110,7 @@ ROLE_PERMISSIONS: dict[RoleCode, frozenset[PermissionCode]] = {
     ),
     RoleCode.DEPARTMENT_USER: frozenset(
         {
+            PermissionCode.FUEL_REQUEST,
             PermissionCode.DEPARTMENT_CATALOG_READ,
             PermissionCode.INVENTORY_SEARCH,
             PermissionCode.REQUISITIONS_CREATE,
@@ -116,6 +121,8 @@ ROLE_PERMISSIONS: dict[RoleCode, frozenset[PermissionCode]] = {
         {
             PermissionCode.FUEL_READ,
             PermissionCode.FUEL_MANAGE,
+            PermissionCode.FUEL_REVIEW_REQUESTS,
+            PermissionCode.FUEL_APPROVE_CORRECTIONS,
             PermissionCode.DEPARTMENT_CATALOG_READ,
             PermissionCode.USERS_MANAGE,
             PermissionCode.ROLES_MANAGE,
@@ -136,6 +143,11 @@ ROLE_PERMISSIONS: dict[RoleCode, frozenset[PermissionCode]] = {
 PERMISSION_DESCRIPTIONS = {
     PermissionCode.FUEL_READ: "View fuel storage, pumps, readings, and movements.",
     PermissionCode.FUEL_MANAGE: "Manage fuel storage, pumps, assignments, and meter readings.",
+    PermissionCode.FUEL_REQUEST: "Create and view own fuel requests.",
+    PermissionCode.FUEL_REVIEW_REQUESTS: "Review fuel requests.",
+    PermissionCode.FUEL_APPROVE_CORRECTIONS: (
+        "Approve fuel openings, adjustments, losses, and reversals."
+    ),
     PermissionCode.INVENTORY_READ: "View inventory records.",
     PermissionCode.INVENTORY_SEARCH: "Search stock items.",
     PermissionCode.INVENTORY_MANAGE: "Create and update inventory master records.",

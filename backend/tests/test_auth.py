@@ -271,6 +271,9 @@ def test_seed_migration_grants_match_the_runtime_permission_policy() -> None:
         str(migration_directory / "20261209_0006_advanced_procurement_stock_controls.py")
     )
     fuel_migration = runpy.run_path(str(migration_directory / "20261217_0010_fuel_pumps.py"))
+    fuel_ledger_migration = runpy.run_path(
+        str(migration_directory / "20261217_0011_fuel_ledger.py")
+    )
     migration_grants = {
         role_code: set(permission_codes)
         for role_code, permission_codes in initial_migration["PERMISSION_GRANTS"].items()
@@ -280,6 +283,8 @@ def test_seed_migration_grants_match_the_runtime_permission_policy() -> None:
     for role_code, permission_codes in advanced_stores_migration["_GRANTS"].items():
         migration_grants.setdefault(role_code, set()).update(permission_codes)
     for role_code, permission_codes in fuel_migration["_GRANTS"].items():
+        migration_grants.setdefault(role_code, set()).update(permission_codes)
+    for role_code, permission_codes in fuel_ledger_migration["_GRANTS"].items():
         migration_grants.setdefault(role_code, set()).update(permission_codes)
     runtime_grants = {
         role_code.value: {permission.value for permission in permission_codes}

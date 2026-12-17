@@ -79,14 +79,37 @@ meters have no calculated delta. Changes and readings are audited. Metered issue
 lines require matching opening and closing readings. Older readings created
 before the pump-management migration retain an unknown configuration snapshot.
 
-Receipt, request, issue, adjustment and reversal APIs are not implemented yet.
-Future posting services must atomically set document status and insert all
-corresponding movements, authorize users and departments, enforce separation
-of duties, validate requested versus issued quantities, and implement
-idempotent retry handling. The database does not guarantee that a posted
-document has all its movements. Linked Stores receipts require an explicit
+`/receipts` creates a draft with a supplier, delivery reference, fuel type,
+quantity and drum allocations. `POST /receipts/{id}/post` posts all allocations
+atomically. The database additionally checks completeness at transaction
+commit. Reposting is rejected; clients can use the unique
+`client_transaction_id` to detect duplicate creation.
+
+`/assets` registers vehicles and boats. Department users submit `/requests`
+for their own departments; an authorized reviewer decides them via
+`/requests/{id}/decision`. Stores can create `/issues`, add `/issues/{id}/lines`,
+record matching pump readings where needed, and post `/issues/{id}/post`.
+Posted issues cannot exceed the remaining approved quantity. Manual
+measurement requires a reason.
+
+`/adjustments` submits openings, adjustments, losses or spillage;
+`/reversals` submits a reversal of one movement. A different user with
+`fuel:approve_corrections` approves or rejects via `/{id}/decision`.
+Approval posts the correction and ledger entry together. Openings must be the
+first movement for a drum. Movement history exposes source references, type,
+actor and before/after balances.
+
+The application posts source documents and movements in one transaction.
+Unlike receipts, the database does not independently check completeness of
+all other posted documents. Linked Stores receipts require an explicit
 accounting process to prevent double counting. SQLite tests do not exercise
 PostgreSQL triggers.
+
+Migration `20261217_0011` refuses to upgrade if fuel movements or posted
+receipts already exist: historical snapshots must first be reconstructed and
+verified, not guessed. Existing draft receipts without delivery details cannot
+be posted by the new workflow. The migration also refuses to downgrade while
+new ledger data exists.
 
 The migration refuses to downgrade while fuel records exist. Back up and plan
 any data removal separately; downgrading an empty fuel schema removes its

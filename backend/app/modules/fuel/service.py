@@ -37,9 +37,12 @@ def _error(status: int, code: str, message: str) -> NoReturn:
     raise HTTPException(status_code=status, detail={"code": code, "message": message})
 
 
-def _commit(session: Session) -> None:
+def _persist(session: Session, *, commit: bool) -> None:
     try:
-        session.commit()
+        if commit:
+            session.commit()
+        else:
+            session.flush()
     except IntegrityError as exc:
         session.rollback()
         raise HTTPException(
@@ -57,6 +60,14 @@ def _commit(session: Session) -> None:
                 detail={"code": "FUEL_CONFLICT", "message": str(exc.orig).splitlines()[0]},
             ) from exc
         raise
+
+
+def _commit(session: Session) -> None:
+    _persist(session, commit=True)
+
+
+def _flush(session: Session) -> None:
+    _persist(session, commit=False)
 
 
 def _audit(
