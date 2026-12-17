@@ -2,6 +2,7 @@ from fastapi import APIRouter
 
 from app.api.routes.health import router as health_router
 from app.core.errors import ErrorResponse
+from app.modules.identity.admin_catalog_routes import router as admin_catalog_router
 from app.modules.identity.admin_routes import router as admin_users_router
 from app.modules.identity.department_routes import router as departments_router
 from app.modules.identity.routes import router as auth_router
@@ -27,6 +28,10 @@ api_router.include_router(audit_logs_router, responses=API_ERROR_RESPONSES)
 api_router.include_router(notifications_router, responses=API_ERROR_RESPONSES)
 api_router.include_router(
     admin_users_router, tags=["user administration"], responses=API_ERROR_RESPONSES
+)
+api_router.include_router(
+    admin_catalog_router, tags=["role and permission administration"],
+    responses=API_ERROR_RESPONSES,
 )
 api_router.include_router(departments_router, tags=["departments"], responses=API_ERROR_RESPONSES)
 api_router.include_router(inventory_router, tags=["inventory"], responses=API_ERROR_RESPONSES)

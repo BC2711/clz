@@ -322,6 +322,39 @@ def test_administration_endpoints_require_permissions_and_department_scope(
     assert admin_can_view_department.status_code == 200
 
 
+def test_role_and_permission_catalogs_return_database_grants_and_enforce_access(
+    identity_api: tuple[TestClient, dict[str, UUID], Engine],
+) -> None:
+    client, _, _ = identity_api
+    administrator_token = _login(client, "system_administrator.user")
+    role_response = client.get(
+        "/api/v1/admin/roles",
+        headers=_authorization(administrator_token),
+    )
+    permission_response = client.get(
+        "/api/v1/admin/permissions",
+        headers=_authorization(administrator_token),
+    )
+
+    assert role_response.status_code == 200
+    assert permission_response.status_code == 200
+    roles = {role["code"]: role for role in role_response.json()}
+    permissions = {permission["code"]: permission for permission in permission_response.json()}
+    assert set(roles) == {role.value for role in RoleCode}
+    assert "inventory:manage" in roles[RoleCode.STORES.value]["permission_codes"]
+    assert "stores" in permissions["inventory:manage"]["role_codes"]
+    assert roles[RoleCode.SYSTEM_ADMINISTRATOR.value]["is_active"] is True
+
+    stores_token = _login(client, "stores.user")
+    assert (
+        client.get("/api/v1/admin/roles", headers=_authorization(stores_token)).status_code == 403
+    )
+    assert (
+        client.get("/api/v1/admin/permissions", headers=_authorization(stores_token)).status_code
+        == 403
+    )
+
+
 def test_password_change_invalidates_existing_tokens_and_never_stores_plaintext(
     identity_api: tuple[TestClient, dict[str, UUID], object],
 ) -> None:

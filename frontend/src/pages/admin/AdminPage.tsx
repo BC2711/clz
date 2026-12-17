@@ -2,9 +2,17 @@ import { useMemo, useState } from 'react'
 import type { FormEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Check, Download, Plus, Search, UserRoundX } from 'lucide-react'
-import { useLocation } from 'react-router-dom'
+import { Link, useLocation } from 'react-router-dom'
 import { PageState } from '../../components/ui/PageState'
 import { useAuth } from '../../context/useAuth'
+import {
+  getAdminPermissions,
+  getAdminRoles,
+} from '../../services/api/accessControl'
+import type {
+  AdminPermissionRecord,
+  AdminRoleRecord,
+} from '../../services/api/accessControl'
 import {
   createAdminUser,
   getAllAdminUsers,
@@ -66,13 +74,15 @@ const screens: Record<string, AdminScreen> = {
   },
   '/roles': {
     title: 'Roles',
-    description: 'Role catalog and role editing endpoints are not exposed by the backend API.',
-    supported: false,
+    description: 'Review active roles and their current permission grants.',
+    permission: 'roles:manage',
+    supported: true,
   },
   '/permissions': {
     title: 'Permission management',
-    description: 'Permission matrix editing is not exposed by the backend API.',
-    supported: false,
+    description: 'Review permissions and the roles currently granted each permission.',
+    permission: 'permissions:manage',
+    supported: true,
   },
   '/stores': {
     title: 'Stores and locations',
@@ -256,6 +266,18 @@ export function AdminPage() {
     queryFn: ({ signal }) => getAllAdminUsers(signal),
     enabled: location.pathname === '/users' && Boolean(user?.permissions.includes('users:manage')),
   })
+  const rolesQuery = useQuery({
+    queryKey: ['admin', 'roles'],
+    queryFn: ({ signal }) => getAdminRoles(signal),
+    enabled: location.pathname === '/roles' && Boolean(user?.permissions.includes('roles:manage')),
+  })
+  const permissionsQuery = useQuery({
+    queryKey: ['admin', 'permissions'],
+    queryFn: ({ signal }) => getAdminPermissions(signal),
+    enabled:
+      location.pathname === '/permissions' &&
+      Boolean(user?.permissions.includes('permissions:manage')),
+  })
   const auditQuery = useQuery({
     queryKey: ['audit-logs'],
     queryFn: ({ signal }) => getAllAuditLogs({}, signal),
@@ -313,6 +335,8 @@ export function AdminPage() {
   })
 
   const users = usersQuery.data ?? []
+  const roles = rolesQuery.data ?? []
+  const permissions = permissionsQuery.data ?? []
   const auditLogs = auditQuery.data ?? []
   const catalogRecords = useMemo(() => {
     if (catalogKind === 'stores') return (storesQuery.data ?? []).map((entry) => catalogRecord('stores', entry))
@@ -463,6 +487,18 @@ export function AdminPage() {
   const filteredUsers = users.filter((entry) =>
     [entry.username, entry.display_name, entry.email ?? ''].join(' ').toLowerCase().includes(search.trim().toLowerCase()),
   )
+  const filteredRoles = roles.filter((entry) =>
+    [entry.code, entry.name, entry.description ?? '', ...entry.permission_codes]
+      .join(' ')
+      .toLowerCase()
+      .includes(search.trim().toLowerCase()),
+  )
+  const filteredPermissions = permissions.filter((entry) =>
+    [entry.code, entry.description ?? '', ...entry.role_codes]
+      .join(' ')
+      .toLowerCase()
+      .includes(search.trim().toLowerCase()),
+  )
   const filteredAuditLogs = auditLogs.filter((entry) =>
     [entry.actor_username ?? '', entry.action, entry.module, entry.entity_type, entry.entity_id, entry.created_at]
       .join(' ')
@@ -490,6 +526,10 @@ export function AdminPage() {
 
   const queryError = location.pathname === '/users'
     ? usersQuery.error
+    : location.pathname === '/roles'
+      ? rolesQuery.error
+      : location.pathname === '/permissions'
+        ? permissionsQuery.error
     : location.pathname === '/audit-logs'
       ? auditQuery.error
       : location.pathname === '/departments'
@@ -499,6 +539,10 @@ export function AdminPage() {
         : storesQuery.error ?? categoriesQuery.error ?? unitsQuery.error ?? binsQuery.error
   const queryLoading = location.pathname === '/users'
     ? usersQuery.isLoading
+    : location.pathname === '/roles'
+      ? rolesQuery.isLoading
+      : location.pathname === '/permissions'
+        ? permissionsQuery.isLoading
     : location.pathname === '/audit-logs'
       ? auditQuery.isLoading
       : location.pathname === '/departments'
@@ -545,7 +589,11 @@ export function AdminPage() {
       </div>
       {message && <div className="admin-feedback admin-feedback--success" role="status"><Check size={16} /> {message}</div>}
       {error && <div className="admin-feedback admin-feedback--error" role="alert">{error}</div>}
-      {(location.pathname === '/users' || location.pathname === '/audit-logs' || catalogKind) && (
+      {(location.pathname === '/users' ||
+        location.pathname === '/roles' ||
+        location.pathname === '/permissions' ||
+        location.pathname === '/audit-logs' ||
+        catalogKind) && (
         <label className="admin-search">
           <Search size={15} aria-hidden="true" />
           <span className="sr-only">Search {screen.title.toLowerCase()}</span>
@@ -605,6 +653,68 @@ export function AdminPage() {
             ) : <PageState kind="empty" title="No users match this search" />}
           </section>
         </>
+      )}
+
+      {location.pathname === '/roles' && !queryLoading && !queryError && (
+        <section className="transaction-panel">
+          <div className="transaction-panel-heading">
+            <div>
+              <span className="transaction-kicker">LIVE ROLE REGISTER</span>
+              <h2>{filteredRoles.length} roles</h2>
+            </div>
+          </div>
+          {filteredRoles.length ? (
+            <div className="transaction-table-scroll">
+              <table className="transaction-table">
+                <thead>
+                  <tr><th>Code</th><th>Role</th><th>Description</th><th>Status</th><th>Permissions</th></tr>
+                </thead>
+                <tbody>
+                  {filteredRoles.map((role: AdminRoleRecord) => (
+                    <tr key={role.id}>
+                      <td><strong>{role.code}</strong></td>
+                      <td>{role.name}</td>
+                      <td>{role.description ?? '—'}</td>
+                      <td>{role.is_active ? 'Active' : 'Inactive'}</td>
+                      <td>{role.permission_codes.length ? role.permission_codes.join(', ') : 'None'}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : <PageState kind="empty" title="No roles match this search" />}
+          <p>Role grants are controlled by the approved backend policy. Assign predefined roles to users in <Link to="/users">User Management</Link>.</p>
+        </section>
+      )}
+
+      {location.pathname === '/permissions' && !queryLoading && !queryError && (
+        <section className="transaction-panel">
+          <div className="transaction-panel-heading">
+            <div>
+              <span className="transaction-kicker">LIVE PERMISSION MATRIX</span>
+              <h2>{filteredPermissions.length} permissions</h2>
+            </div>
+          </div>
+          {filteredPermissions.length ? (
+            <div className="transaction-table-scroll">
+              <table className="transaction-table">
+                <thead>
+                  <tr><th>Code</th><th>Description</th><th>Granted to roles</th></tr>
+                </thead>
+                <tbody>
+                  {filteredPermissions.map((permission: AdminPermissionRecord) => (
+                    <tr key={permission.code}>
+                      <td><strong>{permission.code}</strong></td>
+                      <td>{permission.description ?? '—'}</td>
+                      <td>{permission.role_codes.length ? permission.role_codes.join(', ') : 'None'}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : <PageState kind="empty" title="No permissions match this search" />}
+          <p>Permission grants are read-only here and reflect the backend’s current role assignments.</p>
+        </section>
       )}
 
       {location.pathname === '/departments' && !queryLoading && !queryError && (

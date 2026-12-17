@@ -71,6 +71,10 @@ OpenAPI documents the shared authentication and validation error schemas.
 - `POST /api/v1/auth/change-password` changes the current user's password.
 - `/api/v1/admin/users` supports authorized account creation, listing, role and
   department assignment, password reset, and activation/deactivation.
+- `GET /api/v1/admin/roles` and `GET /api/v1/admin/permissions` expose the
+  database-backed role catalog and current role-permission grants to authorized
+  administrators. The frontend displays these grants read-only; user role
+  assignments remain available through user administration.
 - `GET /api/v1/departments/{department_id}` is limited to assigned departments
   for department users; administrators with department-management permission
   can view any active department.

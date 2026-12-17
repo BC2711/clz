@@ -94,5 +94,20 @@ class DepartmentResponse(BaseModel):
     name: str
 
 
+class AdminRoleResponse(BaseModel):
+    id: UUID
+    code: str
+    name: str
+    description: str | None
+    is_active: bool
+    permission_codes: list[str]
+
+
+class AdminPermissionResponse(BaseModel):
+    code: str
+    description: str | None
+    role_codes: list[str]
+
+
 class ActionResponse(BaseModel):
     status: str
