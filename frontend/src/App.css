@@ -6306,6 +6306,7 @@ button.workflow-metric-card {
 .admin-search input,
 .admin-form input:not([type='checkbox']),
 .admin-form select,
+.admin-form textarea,
 .admin-setting > input {
   width: 100%;
   min-width: 0;
@@ -6404,6 +6405,49 @@ button.workflow-metric-card {
   background: #fff5f3;
 }
 
+.admin-page-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 18px;
+  margin-bottom: 18px;
+}
+
+.admin-page-header h1 {
+  margin: 4px 0;
+  font-size: 23px;
+}
+
+.admin-page-header p {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: 11px;
+}
+
+.admin-page-tabs,
+.admin-table-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px;
+}
+
+.admin-page-tabs a {
+  padding: 8px 11px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  color: var(--text-secondary);
+  font-size: 11px;
+  text-decoration: none;
+}
+
+.admin-page-tabs a[aria-current='page'] {
+  border-color: var(--forest-700);
+  color: var(--forest-700);
+  background: #f0f8f2;
+  font-weight: 650;
+}
+
 .admin-form {
   display: grid;
   gap: 15px;
@@ -6422,6 +6466,75 @@ button.workflow-metric-card {
 
 .admin-form-grid__wide {
   grid-column: span 2;
+}
+
+.admin-form textarea {
+  min-height: 78px;
+  padding: 9px 10px;
+  resize: vertical;
+}
+
+.admin-form select[multiple] {
+  min-height: 130px;
+  padding: 7px;
+}
+
+.admin-form label > small,
+.admin-inline-note {
+  color: var(--text-secondary);
+  font-size: 10px;
+  line-height: 1.5;
+}
+
+.admin-inline-note {
+  margin: 0;
+}
+
+.admin-permission-options {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.admin-permission-options > label {
+  display: flex;
+  min-width: 0;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 9px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  color: var(--text-primary);
+}
+
+.admin-permission-options input {
+  margin-top: 2px;
+  accent-color: var(--forest-700);
+}
+
+.admin-permission-options span {
+  display: grid;
+  min-width: 0;
+  gap: 3px;
+  font-size: 10px;
+}
+
+.admin-permission-options strong {
+  overflow-wrap: anywhere;
+}
+
+.admin-permission-options small {
+  color: var(--text-secondary);
+}
+
+.admin-table-actions .inventory-button {
+  min-height: 30px;
+  padding: 0 8px;
+  font-size: 10px;
+}
+
+.admin-table-actions .admin-inline-note {
+  display: block;
 }
 
 .admin-checkbox {
@@ -6544,6 +6657,14 @@ button.workflow-metric-card {
   .report-card-grid,
   .admin-role-grid,
   .report-footnote {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .admin-page-header {
+    flex-direction: column;
+  }
+
+  .admin-permission-options {
     grid-template-columns: minmax(0, 1fr);
   }
 

@@ -355,6 +355,171 @@ def test_role_and_permission_catalogs_return_database_grants_and_enforce_access(
     )
 
 
+def test_admin_can_create_roles_and_custom_permissions_and_manage_grants(
+    identity_api: tuple[TestClient, dict[str, UUID], Engine],
+) -> None:
+    client, _, engine = identity_api
+    administrator_token = _login(client, "system_administrator.user")
+    headers = _authorization(administrator_token)
+
+    created_role = client.post(
+        "/api/v1/admin/roles",
+        headers=headers,
+        json={
+            "code": "warehouse_lead",
+            "name": "Warehouse Lead",
+            "description": "Leads warehouse operations.",
+        },
+    )
+    created_permission = client.post(
+        "/api/v1/admin/permissions",
+        headers=headers,
+        json={"code": "custom:inspect", "description": "Inspect assigned stock."},
+    )
+    assert created_role.status_code == 201
+    assert created_permission.status_code == 201
+    assert created_permission.json()["is_builtin"] is False
+    role_id = created_role.json()["id"]
+
+    grant_response = client.put(
+        f"/api/v1/admin/roles/{role_id}/permissions",
+        headers=headers,
+        json={"permission_codes": ["custom:inspect", "custom:inspect"]},
+    )
+    assert grant_response.status_code == 200
+    assert client.patch(
+        f"/api/v1/admin/roles/{role_id}",
+        headers=headers,
+        json={"name": "Senior Warehouse Lead"},
+    ).status_code == 200
+    assert client.patch(
+        "/api/v1/admin/permissions/custom:inspect",
+        headers=headers,
+        json={"description": "Inspect and count assigned stock."},
+    ).status_code == 200
+    custom_user = client.post(
+        "/api/v1/admin/users",
+        headers=headers,
+        json={
+            "username": "custom.permission.user",
+            "display_name": "Custom Permission User",
+            "password": TEST_PASSWORD,
+            "role_codes": ["warehouse_lead"],
+        },
+    )
+    assert custom_user.status_code == 201
+    assert custom_user.json()["role_codes"] == ["warehouse_lead"]
+    custom_user_token = _login(client, "custom.permission.user")
+    current_user = client.get(
+        "/api/v1/auth/me",
+        headers=_authorization(custom_user_token),
+    )
+    assert current_user.status_code == 200
+    assert "custom:inspect" in current_user.json()["permissions"]
+
+    roles = client.get("/api/v1/admin/roles", headers=headers).json()
+    permissions = client.get("/api/v1/admin/permissions", headers=headers).json()
+    role = next(entry for entry in roles if entry["id"] == role_id)
+    permission = next(entry for entry in permissions if entry["code"] == "custom:inspect")
+    assert role["name"] == "Senior Warehouse Lead"
+    assert role["permission_codes"] == ["custom:inspect"]
+    assert permission["description"] == "Inspect and count assigned stock."
+    assert permission["role_codes"] == ["warehouse_lead"]
+
+    assigned_permission_delete = client.delete(
+        "/api/v1/admin/permissions/custom:inspect",
+        headers=headers,
+    )
+    assert assigned_permission_delete.status_code == 409
+    assert client.put(
+        f"/api/v1/admin/roles/{role_id}/permissions",
+        headers=headers,
+        json={"permission_codes": []},
+    ).status_code == 200
+    assert client.delete(
+        "/api/v1/admin/permissions/custom:inspect",
+        headers=headers,
+    ).status_code == 200
+    assert client.delete(
+        "/api/v1/admin/permissions/users:manage",
+        headers=headers,
+    ).status_code == 409
+
+    with Session(engine) as session:
+        recorded_actions = set(
+            session.scalars(
+                select(AuditLog.action).where(
+                    AuditLog.action.in_(
+                        {
+                            "roles.created",
+                            "roles.updated",
+                            "roles.permissions_replaced",
+                            "permissions.created",
+                            "permissions.updated",
+                            "permissions.deleted",
+                        }
+                    )
+                )
+            )
+        )
+    assert {
+        "roles.created",
+        "roles.updated",
+        "roles.permissions_replaced",
+        "permissions.created",
+        "permissions.updated",
+        "permissions.deleted",
+    } <= recorded_actions
+
+
+def test_rbac_mutations_cannot_remove_the_last_active_access_administrator(
+    identity_api: tuple[TestClient, dict[str, UUID], Engine],
+) -> None:
+    client, ids, _ = identity_api
+    administrator_token = _login(client, "system_administrator.user")
+    headers = _authorization(administrator_token)
+
+    roles = client.get("/api/v1/admin/roles", headers=headers).json()
+    administrator_role = next(
+        role for role in roles if role["code"] == RoleCode.SYSTEM_ADMINISTRATOR.value
+    )
+    role_id = administrator_role["id"]
+
+    responses = [
+        client.put(
+            f"/api/v1/admin/roles/{role_id}/permissions",
+            headers=headers,
+            json={"permission_codes": ["users:manage"]},
+        ),
+        client.patch(
+            f"/api/v1/admin/roles/{role_id}",
+            headers=headers,
+            json={"is_active": False},
+        ),
+        client.put(
+            f"/api/v1/admin/users/{ids[RoleCode.SYSTEM_ADMINISTRATOR.value]}/roles",
+            headers=headers,
+            json={"role_codes": []},
+        ),
+        client.patch(
+            f"/api/v1/admin/users/{ids[RoleCode.SYSTEM_ADMINISTRATOR.value]}/activation",
+            headers=headers,
+            json={"is_active": False},
+        ),
+    ]
+
+    assert [response.status_code for response in responses] == [409, 409, 409, 409]
+    assert all(
+        response.json()["error"]["code"] == "LAST_ACCESS_ADMIN_PROTECTED"
+        for response in responses
+    )
+    current_roles = client.get("/api/v1/admin/roles", headers=headers).json()
+    still_active_admin_role = next(role for role in current_roles if role["id"] == role_id)
+    assert still_active_admin_role["is_active"] is True
+    assert "roles:manage" in still_active_admin_role["permission_codes"]
+    assert "permissions:manage" in still_active_admin_role["permission_codes"]
+
+
 def test_password_change_invalidates_existing_tokens_and_never_stores_plaintext(
     identity_api: tuple[TestClient, dict[str, UUID], object],
 ) -> None:

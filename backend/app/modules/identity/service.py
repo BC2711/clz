@@ -17,6 +17,11 @@ from app.modules.identity.models import (
     UserDepartment,
     UserRole,
 )
+from app.modules.identity.rbac_guard import (
+    AccessControlConflictError,
+    ensure_administrators_remain,
+    lock_administrator_permissions,
+)
 from app.modules.identity.security import (
     hash_password,
     verify_and_update_password,
@@ -241,10 +246,18 @@ def set_user_active(
     user = session.execute(select(User).where(User.id == user_id).with_for_update()).scalar_one()
     changed = user.is_active != is_active
     if changed:
+        if not is_active:
+            lock_administrator_permissions(session)
         previous_version = user.auth_version
         user.is_active = is_active
         user.auth_version += 1
         user.updated_by_id = administrator_id
+        if not is_active:
+            try:
+                ensure_administrators_remain(session)
+            except AccessControlConflictError:
+                session.rollback()
+                raise
         record_audit_event(
             session,
             action="users.account_activation_changed",
@@ -397,6 +410,7 @@ def replace_user_roles(
     remote_address: str | None,
 ) -> None:
     user = session.execute(select(User).where(User.id == user_id).with_for_update()).scalar_one()
+    lock_administrator_permissions(session)
     roles = _validated_roles(session, role_codes)
     role_ids = {role.id for role in roles}
     existing = list(session.scalars(select(UserRole).where(UserRole.user_id == user_id)))
@@ -422,6 +436,11 @@ def replace_user_roles(
     )
     user.auth_version += 1
     user.updated_by_id = administrator_id
+    try:
+        ensure_administrators_remain(session)
+    except AccessControlConflictError:
+        session.rollback()
+        raise
     record_audit_event(
         session,
         action="users.roles_changed",

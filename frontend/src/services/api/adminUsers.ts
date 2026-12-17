@@ -6,6 +6,7 @@ export interface AdminUserRecord {
   email: string | null
   display_name: string
   is_active: boolean
+  role_codes: string[]
 }
 
 interface ActionResponse {

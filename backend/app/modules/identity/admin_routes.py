@@ -10,7 +10,8 @@ from sqlalchemy.orm.exc import NoResultFound
 from app.core.errors import ErrorResponse
 from app.db.session import get_db
 from app.modules.identity.dependencies import AuthenticatedUser, require_permission
-from app.modules.identity.models import User
+from app.modules.identity.models import Role, User, UserRole
+from app.modules.identity.rbac_guard import AccessControlConflictError
 from app.modules.identity.schemas import (
     ActionResponse,
     AdminUserResponse,
@@ -43,6 +44,25 @@ def _remote_address(request: Request) -> str | None:
     return request.client.host if request.client is not None else None
 
 
+def _admin_user_response(session: Session, user: User) -> AdminUserResponse:
+    role_codes = list(
+        session.scalars(
+            select(Role.code)
+            .join(UserRole, UserRole.role_id == Role.id)
+            .where(UserRole.user_id == user.id)
+            .order_by(Role.code)
+        )
+    )
+    return AdminUserResponse(
+        id=user.id,
+        username=user.username,
+        email=user.email,
+        display_name=user.display_name,
+        is_active=user.is_active,
+        role_codes=role_codes,
+    )
+
+
 @router.get(
     "",
     response_model=list[AdminUserResponse],
@@ -54,8 +74,18 @@ def list_users(
     request: Request,
     offset: int = Query(default=0, ge=0),
     limit: int = Query(default=50, ge=1, le=100),
-) -> list[User]:
+) -> list[AdminUserResponse]:
     users = list(session.scalars(select(User).order_by(User.username).offset(offset).limit(limit)))
+    role_codes_by_user: dict[UUID, list[str]] = {user.id: [] for user in users}
+    if users:
+        assignments = session.execute(
+            select(UserRole.user_id, Role.code)
+            .join(Role, Role.id == UserRole.role_id)
+            .where(UserRole.user_id.in_(role_codes_by_user))
+            .order_by(Role.code)
+        ).all()
+        for user_id, role_code in assignments:
+            role_codes_by_user[user_id].append(role_code)
     record_audit_event(
         session,
         action="users.listed",
@@ -66,7 +96,17 @@ def list_users(
         after_data={"offset": offset, "limit": limit, "result_count": len(users)},
     )
     session.commit()
-    return users
+    return [
+        AdminUserResponse(
+            id=user.id,
+            username=user.username,
+            email=user.email,
+            display_name=user.display_name,
+            is_active=user.is_active,
+            role_codes=role_codes_by_user[user.id],
+        )
+        for user in users
+    ]
 
 
 @router.post(
@@ -85,9 +125,9 @@ def create_account(
     request: Request,
     session: DatabaseSession,
     administrator: UserAdministrator,
-) -> User:
+) -> AdminUserResponse:
     try:
-        return create_user(
+        user = create_user(
             session,
             administrator_id=administrator.id,
             username=payload.username,
@@ -98,6 +138,7 @@ def create_account(
             department_ids=payload.department_ids,
             remote_address=_remote_address(request),
         )
+        return _admin_user_response(session, user)
     except DuplicateUserError as error:
         raise HTTPException(
             status_code=409,
@@ -143,6 +184,11 @@ def update_user_roles(
         raise HTTPException(
             status_code=404,
             detail={"code": "USER_NOT_FOUND", "message": "The user was not found."},
+        ) from None
+    except AccessControlConflictError as error:
+        raise HTTPException(
+            status_code=409,
+            detail={"code": "LAST_ACCESS_ADMIN_PROTECTED", "message": str(error)},
         ) from None
     return ActionResponse(status="roles_updated")
 
@@ -262,5 +308,10 @@ def update_user_activation(
         raise HTTPException(
             status_code=404,
             detail={"code": "USER_NOT_FOUND", "message": "The user was not found."},
+        ) from None
+    except AccessControlConflictError as error:
+        raise HTTPException(
+            status_code=409,
+            detail={"code": "LAST_ACCESS_ADMIN_PROTECTED", "message": str(error)},
         ) from None
     return ActionResponse(status="activation_updated")

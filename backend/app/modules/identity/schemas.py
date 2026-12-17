@@ -1,3 +1,4 @@
+import re
 from datetime import datetime
 from uuid import UUID
 
@@ -86,6 +87,7 @@ class AdminUserResponse(BaseModel):
     email: str | None
     display_name: str
     is_active: bool
+    role_codes: list[str] = Field(default_factory=list)
 
 
 class DepartmentResponse(BaseModel):
@@ -107,6 +109,68 @@ class AdminPermissionResponse(BaseModel):
     code: str
     description: str | None
     role_codes: list[str]
+    is_builtin: bool
+
+
+class AdminRoleCreate(BaseModel):
+    code: str = Field(min_length=1, max_length=100)
+    name: str = Field(min_length=1, max_length=200)
+    description: str | None = Field(default=None, max_length=2000)
+
+    @field_validator("code")
+    @classmethod
+    def validate_role_code(cls, value: str) -> str:
+        normalized = value.strip().lower()
+        if not re.fullmatch(r"[a-z][a-z0-9_]*", normalized):
+            raise ValueError("Role codes must use lowercase letters, digits, and underscores.")
+        return normalized
+
+    @field_validator("name")
+    @classmethod
+    def normalize_role_name(cls, value: str) -> str:
+        normalized = value.strip()
+        if not normalized:
+            raise ValueError("Role name must not be blank.")
+        return normalized
+
+
+class AdminRoleUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=200)
+    description: str | None = Field(default=None, max_length=2000)
+    is_active: bool | None = None
+
+    @field_validator("name")
+    @classmethod
+    def normalize_role_name(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        normalized = value.strip()
+        if not normalized:
+            raise ValueError("Role name must not be blank.")
+        return normalized
+
+
+class ReplaceRolePermissionsRequest(BaseModel):
+    permission_codes: list[str] = Field(max_length=150)
+
+
+class AdminPermissionCreate(BaseModel):
+    code: str = Field(min_length=1, max_length=150)
+    description: str | None = Field(default=None, max_length=2000)
+
+    @field_validator("code")
+    @classmethod
+    def validate_permission_code(cls, value: str) -> str:
+        normalized = value.strip().lower()
+        if not re.fullmatch(r"[a-z][a-z0-9_]*(?::[a-z][a-z0-9_]*)?", normalized):
+            raise ValueError(
+                "Permission codes must use lowercase namespace:action format."
+            )
+        return normalized
+
+
+class AdminPermissionUpdate(BaseModel):
+    description: str | None = Field(default=None, max_length=2000)
 
 
 class ActionResponse(BaseModel):

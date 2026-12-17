@@ -8,6 +8,7 @@ export interface AuthContextValue {
   status: AuthStatus
   sessionNotice: string | null
   login: (username: string, password: string) => Promise<void>
+  refreshUser: () => Promise<void>
   logout: () => void
   clearSessionNotice: () => void
 }

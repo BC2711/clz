@@ -2,17 +2,10 @@ import { useMemo, useState } from 'react'
 import type { FormEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Check, Download, Plus, Search, UserRoundX } from 'lucide-react'
-import { Link, useLocation } from 'react-router-dom'
+import { useLocation } from 'react-router-dom'
 import { PageState } from '../../components/ui/PageState'
 import { useAuth } from '../../context/useAuth'
-import {
-  getAdminPermissions,
-  getAdminRoles,
-} from '../../services/api/accessControl'
-import type {
-  AdminPermissionRecord,
-  AdminRoleRecord,
-} from '../../services/api/accessControl'
+import { getAdminRoles } from '../../services/api/accessControl'
 import {
   createAdminUser,
   getAllAdminUsers,
@@ -70,18 +63,6 @@ const screens: Record<string, AdminScreen> = {
     title: 'Departments',
     description: 'View active departments assigned to your account.',
     permission: 'departments:manage',
-    supported: true,
-  },
-  '/roles': {
-    title: 'Roles',
-    description: 'Review active roles and their current permission grants.',
-    permission: 'roles:manage',
-    supported: true,
-  },
-  '/permissions': {
-    title: 'Permission management',
-    description: 'Review permissions and the roles currently granted each permission.',
-    permission: 'permissions:manage',
     supported: true,
   },
   '/stores': {
@@ -154,7 +135,7 @@ interface UserForm {
   displayName: string
   email: string
   password: string
-  roleCodes: string
+  roleCodes: string[]
   departmentIds: string
 }
 
@@ -172,7 +153,7 @@ const emptyUserForm: UserForm = {
   displayName: '',
   email: '',
   password: '',
-  roleCodes: '',
+  roleCodes: [],
   departmentIds: '',
 }
 
@@ -243,7 +224,7 @@ function catalogRecord(
 export function AdminPage() {
   const location = useLocation()
   const queryClient = useQueryClient()
-  const { user } = useAuth()
+  const { user, refreshUser } = useAuth()
   const screen = screens[location.pathname]
   const catalogKind = catalogPaths[location.pathname]
   const [search, setSearch] = useState('')
@@ -253,7 +234,7 @@ export function AdminPage() {
   const [catalogForm, setCatalogForm] = useState<CatalogForm>(emptyCatalogForm)
   const [editingCatalog, setEditingCatalog] = useState<CatalogRecord | null>(null)
   const [assignmentUser, setAssignmentUser] = useState<AdminUserRecord | null>(null)
-  const [roleCodes, setRoleCodes] = useState('')
+  const [roleCodes, setRoleCodes] = useState<string[]>([])
   const [departmentIds, setDepartmentIds] = useState('')
   const [resetUser, setResetUser] = useState<AdminUserRecord | null>(null)
   const [newPassword, setNewPassword] = useState('')
@@ -269,14 +250,7 @@ export function AdminPage() {
   const rolesQuery = useQuery({
     queryKey: ['admin', 'roles'],
     queryFn: ({ signal }) => getAdminRoles(signal),
-    enabled: location.pathname === '/roles' && Boolean(user?.permissions.includes('roles:manage')),
-  })
-  const permissionsQuery = useQuery({
-    queryKey: ['admin', 'permissions'],
-    queryFn: ({ signal }) => getAdminPermissions(signal),
-    enabled:
-      location.pathname === '/permissions' &&
-      Boolean(user?.permissions.includes('permissions:manage')),
+    enabled: location.pathname === '/users' && Boolean(user?.permissions.includes('users:manage')),
   })
   const auditQuery = useQuery({
     queryKey: ['audit-logs'],
@@ -336,7 +310,6 @@ export function AdminPage() {
 
   const users = usersQuery.data ?? []
   const roles = rolesQuery.data ?? []
-  const permissions = permissionsQuery.data ?? []
   const auditLogs = auditQuery.data ?? []
   const catalogRecords = useMemo(() => {
     if (catalogKind === 'stores') return (storesQuery.data ?? []).map((entry) => catalogRecord('stores', entry))
@@ -369,6 +342,7 @@ export function AdminPage() {
     mutationFn: ({ id, values }: { id: string; values: string[] }) => replaceAdminUserRoles(id, values),
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: ['admin-users'] })
+      await refreshUser()
       setMessage('Role assignments replaced.')
       setAssignmentUser(null)
       setError('')
@@ -487,18 +461,6 @@ export function AdminPage() {
   const filteredUsers = users.filter((entry) =>
     [entry.username, entry.display_name, entry.email ?? ''].join(' ').toLowerCase().includes(search.trim().toLowerCase()),
   )
-  const filteredRoles = roles.filter((entry) =>
-    [entry.code, entry.name, entry.description ?? '', ...entry.permission_codes]
-      .join(' ')
-      .toLowerCase()
-      .includes(search.trim().toLowerCase()),
-  )
-  const filteredPermissions = permissions.filter((entry) =>
-    [entry.code, entry.description ?? '', ...entry.role_codes]
-      .join(' ')
-      .toLowerCase()
-      .includes(search.trim().toLowerCase()),
-  )
   const filteredAuditLogs = auditLogs.filter((entry) =>
     [entry.actor_username ?? '', entry.action, entry.module, entry.entity_type, entry.entity_id, entry.created_at]
       .join(' ')
@@ -525,11 +487,7 @@ export function AdminPage() {
   }
 
   const queryError = location.pathname === '/users'
-    ? usersQuery.error
-    : location.pathname === '/roles'
-      ? rolesQuery.error
-      : location.pathname === '/permissions'
-        ? permissionsQuery.error
+    ? usersQuery.error ?? rolesQuery.error
     : location.pathname === '/audit-logs'
       ? auditQuery.error
       : location.pathname === '/departments'
@@ -538,11 +496,7 @@ export function AdminPage() {
         ? reorderFormulaQuery.error ?? conventionsQuery.error
         : storesQuery.error ?? categoriesQuery.error ?? unitsQuery.error ?? binsQuery.error
   const queryLoading = location.pathname === '/users'
-    ? usersQuery.isLoading
-    : location.pathname === '/roles'
-      ? rolesQuery.isLoading
-      : location.pathname === '/permissions'
-        ? permissionsQuery.isLoading
+    ? usersQuery.isLoading || rolesQuery.isLoading
     : location.pathname === '/audit-logs'
       ? auditQuery.isLoading
       : location.pathname === '/departments'
@@ -558,7 +512,7 @@ export function AdminPage() {
       display_name: userForm.displayName.trim(),
       email: userForm.email.trim() || null,
       password: userForm.password,
-      role_codes: splitValues(userForm.roleCodes),
+      role_codes: userForm.roleCodes,
       department_ids: splitValues(userForm.departmentIds),
     }
     createUserMutation.mutate(payload)
@@ -590,8 +544,6 @@ export function AdminPage() {
       {message && <div className="admin-feedback admin-feedback--success" role="status"><Check size={16} /> {message}</div>}
       {error && <div className="admin-feedback admin-feedback--error" role="alert">{error}</div>}
       {(location.pathname === '/users' ||
-        location.pathname === '/roles' ||
-        location.pathname === '/permissions' ||
         location.pathname === '/audit-logs' ||
         catalogKind) && (
         <label className="admin-search">
@@ -611,7 +563,30 @@ export function AdminPage() {
               <label><span>Display name</span><input required value={userForm.displayName} onChange={(event) => setUserForm((form) => ({ ...form, displayName: event.target.value }))} /></label>
               <label><span>Email address</span><input type="email" value={userForm.email} onChange={(event) => setUserForm((form) => ({ ...form, email: event.target.value }))} /></label>
               <label><span>Temporary password (12+ characters)</span><input required minLength={12} type="password" autoComplete="new-password" value={userForm.password} onChange={(event) => setUserForm((form) => ({ ...form, password: event.target.value }))} /></label>
-              <label><span>Role codes (comma-separated)</span><input value={userForm.roleCodes} onChange={(event) => setUserForm((form) => ({ ...form, roleCodes: event.target.value }))} placeholder="e.g. stores" /></label>
+              <label className="admin-form-grid__wide">
+                <span>Roles</span>
+                <select
+                  multiple
+                  size={Math.min(Math.max(roles.length, 3), 8)}
+                  value={userForm.roleCodes}
+                  onChange={(event) =>
+                    setUserForm((form) => ({
+                      ...form,
+                      roleCodes: Array.from(
+                        event.target.selectedOptions,
+                        (option) => option.value,
+                      ),
+                    }))
+                  }
+                >
+                  {roles.filter((role) => role.is_active).map((role) => (
+                    <option key={role.id} value={role.code}>
+                      {role.name} ({role.code})
+                    </option>
+                  ))}
+                </select>
+                <small>Select from the current role catalog.</small>
+              </label>
               <label><span>Department UUIDs (comma-separated)</span><input value={userForm.departmentIds} onChange={(event) => setUserForm((form) => ({ ...form, departmentIds: event.target.value }))} /></label>
             </div>
             <div className="admin-form-actions"><button className="inventory-button inventory-button--primary" type="submit" disabled={createUserMutation.isPending}><Plus size={15} /> {createUserMutation.isPending ? 'Creating…' : 'Create user'}</button></div>
@@ -619,8 +594,26 @@ export function AdminPage() {
           {assignmentUser && (
             <section className="transaction-panel admin-form">
               <div className="transaction-panel-heading"><div><span className="transaction-kicker">REPLACE ASSIGNMENTS</span><h2>{assignmentUser.username}</h2><p>Enter the complete new lists; these actions replace all current assignments.</p></div></div>
-              <label><span>Role codes</span><input value={roleCodes} onChange={(event) => setRoleCodes(event.target.value)} /></label>
-              <button className="inventory-button inventory-button--secondary" type="button" onClick={() => rolesMutation.mutate({ id: assignmentUser.id, values: splitValues(roleCodes) })} disabled={rolesMutation.isPending || !user?.permissions.includes('roles:manage')}>Replace roles</button>
+              <label>
+                <span>Roles</span>
+                <select
+                  multiple
+                  size={Math.min(Math.max(roles.length, 3), 8)}
+                  value={roleCodes}
+                  onChange={(event) =>
+                    setRoleCodes(
+                      Array.from(event.target.selectedOptions, (option) => option.value),
+                    )
+                  }
+                >
+                  {roles.map((role) => (
+                    <option key={role.id} value={role.code}>
+                      {role.name} ({role.code}){role.is_active ? '' : ' — inactive'}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <button className="inventory-button inventory-button--secondary" type="button" onClick={() => rolesMutation.mutate({ id: assignmentUser.id, values: roleCodes })} disabled={rolesMutation.isPending || !user?.permissions.includes('roles:manage')}>Replace roles</button>
               <label><span>Department UUIDs</span><input value={departmentIds} onChange={(event) => setDepartmentIds(event.target.value)} /></label>
               <button className="inventory-button inventory-button--secondary" type="button" onClick={() => departmentsMutation.mutate({ id: assignmentUser.id, values: splitValues(departmentIds) })} disabled={departmentsMutation.isPending}>Replace departments</button>
               <button className="inventory-button inventory-button--secondary" type="button" onClick={() => setAssignmentUser(null)}>Close</button>
@@ -643,7 +636,7 @@ export function AdminPage() {
                   <tr key={entry.id}>
                     <td><strong>{entry.username}</strong></td><td>{entry.display_name}</td><td>{entry.email ?? '—'}</td><td>{entry.is_active ? 'Active' : 'Inactive'}</td>
                     <td><div className="admin-row-actions">
-                      <button className="workflow-table-action" type="button" onClick={() => { setAssignmentUser(entry); setRoleCodes(''); setDepartmentIds('') }}>Assignments</button>
+                      <button className="workflow-table-action" type="button" onClick={() => { setAssignmentUser(entry); setRoleCodes(entry.role_codes); setDepartmentIds('') }}>Assignments</button>
                       <button className="workflow-table-action" type="button" onClick={() => setResetUser(entry)} disabled={entry.id === user?.id}>Reset password</button>
                       <button className="workflow-table-action" type="button" onClick={() => activationMutation.mutate({ id: entry.id, active: !entry.is_active })} disabled={activationMutation.isPending || entry.id === user?.id}><UserRoundX size={14} />{entry.is_active ? 'Deactivate' : 'Activate'}</button>
                     </div></td>
@@ -653,68 +646,6 @@ export function AdminPage() {
             ) : <PageState kind="empty" title="No users match this search" />}
           </section>
         </>
-      )}
-
-      {location.pathname === '/roles' && !queryLoading && !queryError && (
-        <section className="transaction-panel">
-          <div className="transaction-panel-heading">
-            <div>
-              <span className="transaction-kicker">LIVE ROLE REGISTER</span>
-              <h2>{filteredRoles.length} roles</h2>
-            </div>
-          </div>
-          {filteredRoles.length ? (
-            <div className="transaction-table-scroll">
-              <table className="transaction-table">
-                <thead>
-                  <tr><th>Code</th><th>Role</th><th>Description</th><th>Status</th><th>Permissions</th></tr>
-                </thead>
-                <tbody>
-                  {filteredRoles.map((role: AdminRoleRecord) => (
-                    <tr key={role.id}>
-                      <td><strong>{role.code}</strong></td>
-                      <td>{role.name}</td>
-                      <td>{role.description ?? '—'}</td>
-                      <td>{role.is_active ? 'Active' : 'Inactive'}</td>
-                      <td>{role.permission_codes.length ? role.permission_codes.join(', ') : 'None'}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          ) : <PageState kind="empty" title="No roles match this search" />}
-          <p>Role grants are controlled by the approved backend policy. Assign predefined roles to users in <Link to="/users">User Management</Link>.</p>
-        </section>
-      )}
-
-      {location.pathname === '/permissions' && !queryLoading && !queryError && (
-        <section className="transaction-panel">
-          <div className="transaction-panel-heading">
-            <div>
-              <span className="transaction-kicker">LIVE PERMISSION MATRIX</span>
-              <h2>{filteredPermissions.length} permissions</h2>
-            </div>
-          </div>
-          {filteredPermissions.length ? (
-            <div className="transaction-table-scroll">
-              <table className="transaction-table">
-                <thead>
-                  <tr><th>Code</th><th>Description</th><th>Granted to roles</th></tr>
-                </thead>
-                <tbody>
-                  {filteredPermissions.map((permission: AdminPermissionRecord) => (
-                    <tr key={permission.code}>
-                      <td><strong>{permission.code}</strong></td>
-                      <td>{permission.description ?? '—'}</td>
-                      <td>{permission.role_codes.length ? permission.role_codes.join(', ') : 'None'}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          ) : <PageState kind="empty" title="No permissions match this search" />}
-          <p>Permission grants are read-only here and reflect the backend’s current role assignments.</p>
-        </section>
       )}
 
       {location.pathname === '/departments' && !queryLoading && !queryError && (

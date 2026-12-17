@@ -198,6 +198,11 @@ const AdminPage = lazy(() =>
     default: page.AdminPage,
   })),
 )
+const AccessControlPage = lazy(() =>
+  import('./pages/admin/AccessControlPage').then((page) => ({
+    default: page.AccessControlPage,
+  })),
+)
 const LoginPage = lazy(() =>
   import('./pages/LoginPage').then((page) => ({
     default: page.LoginPage,
@@ -240,8 +245,8 @@ function App() {
                                   <Route path="/reports/:reportId" element={<ReportDetailPage />} />
                                   <Route path="/users" element={<AdminPage />} />
                                   <Route path="/departments" element={<AdminPage />} />
-                                  <Route path="/roles" element={<AdminPage />} />
-                                  <Route path="/permissions" element={<AdminPage />} />
+                                  <Route path="/roles" element={<AccessControlPage />} />
+                                  <Route path="/permissions" element={<AccessControlPage />} />
                                   <Route path="/stores" element={<AdminPage />} />
                                   <Route path="/categories" element={<AdminPage />} />
                                   <Route path="/units" element={<AdminPage />} />

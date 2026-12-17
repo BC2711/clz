@@ -37,6 +37,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setSessionNotice(null)
   }, [])
 
+  const refreshUser = useCallback(async () => {
+    if (!user) {
+      return
+    }
+    setUser(await getCurrentUser())
+  }, [user])
+
   useEffect(() => registerUnauthorizedHandler(invalidateSession), [invalidateSession])
 
   useEffect(() => {
@@ -92,10 +99,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       status,
       sessionNotice,
       login: authenticate,
+      refreshUser,
       logout,
       clearSessionNotice,
     }),
-    [user, status, sessionNotice, authenticate, logout, clearSessionNotice],
+    [user, status, sessionNotice, authenticate, refreshUser, logout, clearSessionNotice],
   )
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>
