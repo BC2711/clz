@@ -57,6 +57,21 @@ EXPECTED_TABLES = {
     "notifications",
     "system_settings",
     "backup_logs",
+    "fuel_types",
+    "fuel_storage_units",
+    "fuel_pumps",
+    "fuel_pump_assignments",
+    "fuel_assets",
+    "fuel_receipts",
+    "fuel_receipt_lines",
+    "fuel_requests",
+    "fuel_issues",
+    "fuel_issue_lines",
+    "fuel_meter_readings",
+    "fuel_stock_movements",
+    "fuel_reconciliations",
+    "fuel_adjustments",
+    "fuel_reversals",
 }
 
 

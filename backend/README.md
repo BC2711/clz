@@ -51,6 +51,9 @@ origin). Keep the list restricted to trusted frontend origins.
 Interactive OpenAPI documentation is available at `/docs`; the schema is at
 `/openapi.json`.
 
+The [fuel database design](docs/fuel-database.md) describes the separate fuel
+ledger and the remaining work before fuel workflows can be used.
+
 ## Health checks
 
 - `GET /api/v1/health` is a liveness check and does not require the database.
