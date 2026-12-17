@@ -767,7 +767,7 @@ def generate_report(
     report_name: ReportName,
     filters: ReportFilters,
     offset: int,
-    limit: int,
+    limit: int | None,
 ) -> tuple[list[dict[str, object]], list[str], int]:
     if (
         filters.start_date is not None
@@ -795,7 +795,10 @@ def generate_report(
     columns = REPORT_COLUMNS[report_name]
     total = len(rows)
     return (
-        [{column: row.get(column) for column in columns} for row in rows[offset : offset + limit]],
+        [
+            {column: row.get(column) for column in columns}
+            for row in rows[offset : offset + limit if limit is not None else None]
+        ],
         columns,
         total,
     )

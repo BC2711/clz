@@ -21,6 +21,7 @@ import {
   getAllAuditLogs,
 } from '../../services/api/auditLogs'
 import { getDepartment } from '../../services/api/departments'
+import { saveBlob } from '../../services/reports/csv'
 import type { DepartmentRecord } from '../../services/api/departments'
 import {
   createInventoryBinLocation,
@@ -425,12 +426,7 @@ export function AdminPage() {
   const exportMutation = useMutation({
     mutationFn: () => exportAuditLogs(),
     onSuccess: (blob) => {
-      const url = URL.createObjectURL(blob)
-      const anchor = document.createElement('a')
-      anchor.href = url
-      anchor.download = 'audit-logs.csv'
-      anchor.click()
-      URL.revokeObjectURL(url)
+      saveBlob(blob, 'audit-logs.csv')
       setMessage('Audit log export downloaded.')
       setError('')
     },

@@ -72,6 +72,7 @@ def list_audit_logs(
     export_format: Annotated[str, Query(alias="format", pattern="^(json|csv)$")] = "json",
     offset: Annotated[int, Query(ge=0)] = 0,
     limit: Annotated[int, Query(ge=1, le=500)] = 100,
+    export_all: bool = False,
 ) -> AuditLogPage | Response:
     if "audit_logs:read" not in actor.permissions:
         _deny(session, actor, request, "audit_logs:read")
@@ -109,9 +110,10 @@ def list_audit_logs(
     total = int(
         session.scalar(select(func.count()).select_from(statement.order_by(None).subquery())) or 0
     )
-    rows = session.execute(
-        statement.order_by(AuditLog.created_at.desc(), AuditLog.id).offset(offset).limit(limit)
-    ).all()
+    ordered = statement.order_by(AuditLog.created_at.desc(), AuditLog.id)
+    if not (export_all and export_format == "csv"):
+        ordered = ordered.offset(offset).limit(limit)
+    rows = session.execute(ordered).all()
     items = [
         AuditLogResponse(
             id=row.AuditLog.id,
@@ -137,7 +139,12 @@ def list_audit_logs(
             entity_id=actor.id,
             actor_id=actor.id,
             remote_address=request.client.host if request.client else None,
-            after_data={"offset": offset, "limit": limit, "result_count": len(items)},
+            after_data={
+                "offset": 0 if export_all else offset,
+                "limit": None if export_all else limit,
+                "export_all": export_all,
+                "result_count": len(items),
+            },
         )
         session.commit()
         return _csv_response(items)

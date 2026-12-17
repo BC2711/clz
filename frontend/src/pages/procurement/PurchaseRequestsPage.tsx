@@ -9,6 +9,7 @@ import { usePermissions } from '../../context/usePermissions'
 import { useProcurement } from '../../context/useProcurement'
 import { useInventory } from '../../context/useInventory'
 import { getDepartment } from '../../services/api/departments'
+import { saveCsv } from '../../services/reports/csv'
 
 const requestStatuses = [
   'Draft',
@@ -63,9 +64,8 @@ export function PurchaseRequestsPage() {
     )
   }
   const exportExpenditureReport = () => {
-    const rows = [
-      ['Reference', 'Department ID', 'Requester ID', 'Status', 'Requested at', 'Item', 'Quantity', 'Estimated unit price', 'Currency'],
-      ...filtered.flatMap((request) =>
+    const headers = ['Reference', 'Department ID', 'Requester ID', 'Status', 'Requested at', 'Item', 'Quantity', 'Estimated unit price', 'Currency']
+    const rows = filtered.flatMap((request) =>
         request.items.map((line) => [
           request.reference,
           request.department_id ?? '',
@@ -77,14 +77,8 @@ export function PurchaseRequestsPage() {
           line.estimated_unit_price ?? '',
           line.currency_code ?? '',
         ]),
-      ),
-    ]
-    const csv = rows.map((row) => row.map((value) => `"${String(value).replace(/"/g, '""')}"`).join(',')).join('\r\n')
-    const link = document.createElement('a')
-    link.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }))
-    link.download = 'clz-purchasing-expenditure-report.csv'
-    link.click()
-    URL.revokeObjectURL(link.href)
+      )
+    saveCsv('clz-purchasing-expenditure-report.csv', headers, rows)
   }
 
   if (!canRead) {

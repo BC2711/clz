@@ -60,32 +60,12 @@ export function exportAuditLogs(
   filters: AuditLogFilters = {},
   signal?: AbortSignal,
 ): Promise<Blob> {
-  return exportAllPages(filters, signal)
-}
-
-async function exportAllPages(
-  filters: AuditLogFilters,
-  signal?: AbortSignal,
-): Promise<Blob> {
-  const firstPage = await apiRequest<Page<AuditLogRecord>>({
+  return apiRequest<Blob>({
     method: 'GET',
     url: '/audit-logs',
-    params: { ...filters, format: 'json', offset: 0, limit: 1 },
+    params: { ...filters, format: 'csv', export_all: true },
+    responseType: 'blob',
+    timeout: 120_000,
     signal,
   })
-  const limit = 500
-  const csvPages: string[] = []
-
-  for (let offset = 0; offset < firstPage.total; offset += limit) {
-    const page = await apiRequest<Blob>({
-      method: 'GET',
-      url: '/audit-logs',
-      params: { ...filters, format: 'csv', offset, limit },
-      responseType: 'blob',
-      signal,
-    })
-    const rows = (await page.text()).replace(/^\uFEFF/, '').split(/\r?\n/)
-    csvPages.push(...(offset === 0 ? rows : rows.slice(1)).filter(Boolean))
-  }
-  return new Blob([csvPages.join('\r\n')], { type: 'text/csv;charset=utf-8' })
 }

@@ -14,10 +14,7 @@ import {
   getInventoryUnits,
 } from '../../services/api/inventory'
 import { mapInventoryListEntry } from '../../services/api/inventoryMapper'
-
-function csvCell(value: string | number): string {
-  return `"${String(value).replace(/"/g, '""')}"`
-}
+import { saveCsv } from '../../services/reports/csv'
 
 function saveReport(
   rows: InventoryItem[],
@@ -48,20 +45,7 @@ function saveReport(
     item.supplier ?? '',
     item.store,
   ])
-  const csv = [headers, ...data]
-    .map((row) => row.map(csvCell).join(','))
-    .join('\r\n')
-  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' })
-  const url = URL.createObjectURL(blob)
-  const anchor = document.createElement('a')
-  anchor.href = url
-  anchor.download = `clz-low-stock-${reportDate || 'report'}.csv`
-  document.body.appendChild(anchor)
-  anchor.click()
-  window.setTimeout(() => {
-    anchor.remove()
-    URL.revokeObjectURL(url)
-  }, 1000)
+  saveCsv(`clz-low-stock-${reportDate || 'report'}.csv`, headers, data)
 }
 
 export function LowStockPage() {

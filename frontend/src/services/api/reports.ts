@@ -64,7 +64,7 @@ function reportParams(
   pagination: ReportPagination = {},
   format: ReportFormat | 'json' = 'json',
 ): Record<string, string | number> {
-  return {
+  const params: Record<string, string | number> = {
     start_date: filters.startDate ?? '',
     end_date: filters.endDate ?? '',
     category_id: filters.categoryId ?? '',
@@ -76,6 +76,10 @@ function reportParams(
     limit: pagination.limit ?? 20,
     format,
   }
+  Object.keys(params).forEach((key) => {
+    if (params[key] === '') delete params[key]
+  })
+  return params
 }
 
 export function getReportPage(
@@ -84,14 +88,10 @@ export function getReportPage(
   pagination: ReportPagination = {},
   signal?: AbortSignal,
 ): Promise<ReportPage> {
-  const params = reportParams(filters, pagination)
-  Object.keys(params).forEach((key) => {
-    if (params[key] === '') delete params[key]
-  })
   return apiRequest<ReportPage>({
     method: 'GET',
     url: `/reports/${report}`,
-    params,
+    params: reportParams(filters, pagination),
     signal,
   })
 }
@@ -150,8 +150,9 @@ export async function downloadReport(
   format: ReportFormat,
 ): Promise<void> {
   const response = await apiClient.get<Blob>(`/reports/${report}`, {
-    params: reportParams(filters, { offset: 0, limit: 50000 }, format),
+    params: { ...reportParams(filters, { offset: 0 }, format), export_all: true },
     responseType: 'blob',
+    timeout: 120_000,
   })
   const disposition = response.headers['content-disposition'] as string | undefined
   const fileName = disposition?.match(/filename="?([^";]+)"?/i)?.[1] ??

@@ -115,6 +115,7 @@ def report_endpoint(
     export_format: Annotated[ReportFormat, Query(alias="format")] = "json",
     offset: Annotated[int, Query(ge=0)] = 0,
     limit: Annotated[int, Query(ge=1, le=50000)] = 10000,
+    export_all: bool = False,
 ) -> ReportResponse | Response:
     required_permissions = _REPORT_PERMISSIONS[report_name]
     if not required_permissions.intersection(actor.permissions):
@@ -152,8 +153,8 @@ def report_endpoint(
             session,
             report_name=report_name,
             filters=filters,
-            offset=offset,
-            limit=limit,
+            offset=0 if export_all and export_format != "json" else offset,
+            limit=None if export_all and export_format != "json" else limit,
         )
     except ValueError as error:
         raise HTTPException(
@@ -179,6 +180,7 @@ def report_endpoint(
             "total": total,
             "offset": offset,
             "limit": limit,
+            "export_all": export_all and export_format != "json",
         },
     )
     session.commit()
@@ -204,7 +206,7 @@ def report_endpoint(
         headers={
             "Content-Disposition": f'attachment; filename="{report_name}.{extension}"',
             "X-Total-Count": str(total),
-            "X-Report-Offset": str(offset),
-            "X-Report-Limit": str(limit),
+            "X-Report-Offset": str(0 if export_all else offset),
+            "X-Report-Limit": str(total if export_all else limit),
         },
     )

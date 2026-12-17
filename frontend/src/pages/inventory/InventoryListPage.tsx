@@ -33,6 +33,7 @@ import {
   type InventorySortField,
 } from '../../services/api/inventory'
 import { mapInventoryListEntry } from '../../services/api/inventoryMapper'
+import { saveCsv } from '../../services/reports/csv'
 
 const pageSizes = [10, 25, 50]
 const sortFields: Record<string, InventorySortField> = {
@@ -51,10 +52,6 @@ function formatDate(value?: string): string {
     month: 'short',
     day: 'numeric',
   }).format(new Date(`${value}T00:00:00`))
-}
-
-function escapeCsvValue(value: string | number): string {
-  return `"${String(value).replace(/"/g, '""')}"`
 }
 
 function downloadCsv(items: InventoryItem[]) {
@@ -86,20 +83,7 @@ function downloadCsv(items: InventoryItem[]) {
     item.supplier ?? '',
     getInventoryStatus(item),
   ])
-  const csv = [headers, ...rows]
-    .map((row) => row.map(escapeCsvValue).join(','))
-    .join('\r\n')
-  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' })
-  const url = URL.createObjectURL(blob)
-  const anchor = document.createElement('a')
-  anchor.href = url
-  anchor.download = `clz-inventory-${new Date().toISOString().slice(0, 10)}.csv`
-  document.body.appendChild(anchor)
-  anchor.click()
-  window.setTimeout(() => {
-    anchor.remove()
-    URL.revokeObjectURL(url)
-  }, 1000)
+  saveCsv(`clz-inventory-${new Date().toISOString().slice(0, 10)}.csv`, headers, rows)
 }
 
 export function InventoryListPage() {

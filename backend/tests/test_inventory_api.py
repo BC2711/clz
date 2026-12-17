@@ -1,6 +1,8 @@
+import csv
 from collections.abc import Iterator
+from datetime import UTC, datetime
 from decimal import Decimal
-from io import BytesIO
+from io import BytesIO, StringIO
 from uuid import UUID, uuid4
 
 import pytest
@@ -24,6 +26,7 @@ from app.modules.inventory.models import (
     StockBalance,
 )
 from app.modules.platform.models import AuditLog
+from app.modules.reporting.export import xlsx_bytes
 from app.modules.stock_control.models import StockAdjustment, StockTransaction
 
 PASSWORD = "Inventory-Test-Passphrase-123"
@@ -1360,11 +1363,135 @@ def test_reports_export_formats_and_audit_logs_are_read_only(
     assert pdf_report.status_code == 200
     assert pdf_report.content.startswith(b"%PDF")
 
+    second_item = client.post(
+        "/api/v1/inventory/items",
+        headers=stores_headers,
+        json={
+            "part_number": "REPORT-002",
+            "name": "Second report item",
+            "category_id": category_id,
+            "unit_id": unit_id,
+            "minimum_stock_level": "5",
+        },
+    )
+    assert second_item.status_code == 201
+    with Session(engine) as session:
+        session.add(
+            StockBalance(
+                item_id=UUID(second_item.json()["id"]),
+                store_id=UUID(store_id),
+                bin_location_id=None,
+                quantity_on_hand=Decimal("2"),
+            )
+        )
+        session.commit()
+    for export_format in ("csv", "xlsx", "pdf"):
+        full_report = client.get(
+            "/api/v1/reports/current-stock",
+            headers=stores_headers,
+            params={"format": export_format, "limit": 1, "export_all": True},
+        )
+        assert full_report.status_code == 200
+        if export_format == "csv":
+            assert "REPORT-001" in full_report.text
+            assert "REPORT-002" in full_report.text
+        elif export_format == "xlsx":
+            workbook = load_workbook(BytesIO(full_report.content), read_only=True)
+            assert {row[0] for row in list(workbook.active.values)[1:]} == {
+                "REPORT-001",
+                "REPORT-002",
+            }
+        else:
+            assert full_report.content.startswith(b"%PDF")
+
     admin_headers = _headers(_token(client, RoleCode.SYSTEM_ADMINISTRATOR))
     audit_logs = client.get("/api/v1/audit-logs", headers=admin_headers)
     assert audit_logs.status_code == 200
     assert any(row["action"] == "reports.generated" for row in audit_logs.json()["items"])
     assert client.patch("/api/v1/audit-logs", headers=admin_headers).status_code == 405
+
+
+def test_full_audit_csv_preserves_rows_and_multiline_values(
+    inventory_api: tuple[TestClient, dict[str, UUID], Engine],
+) -> None:
+    client, _, engine = inventory_api
+    admin_headers = _headers(_token(client, RoleCode.SYSTEM_ADMINISTRATOR))
+    with Session(engine) as session:
+        for index in range(3):
+            session.add(
+                AuditLog(
+                    action=f"test.export_{index}",
+                    module="export_test",
+                    entity_type="test",
+                    entity_id=uuid4(),
+                    remote_address="line one\nline two",
+                )
+            )
+        session.commit()
+
+    response = client.get(
+        "/api/v1/audit-logs",
+        headers=admin_headers,
+        params={"format": "csv", "module": "export_test", "limit": 1, "export_all": True},
+    )
+    assert response.status_code == 200
+    rows = list(csv.DictReader(StringIO(response.content.decode("utf-8-sig"), newline="")))
+    assert {row["action"] for row in rows} == {f"test.export_{index}" for index in range(3)}
+    assert all(row["remote_address"] == "line one\nline two" for row in rows)
+
+
+def test_excel_export_handles_timezone_aware_datetimes() -> None:
+    timestamp = datetime(2026, 12, 17, 8, 30, tzinfo=UTC)
+    content = xlsx_bytes("activity", ["timestamp"], [{"timestamp": timestamp}])
+    workbook = load_workbook(BytesIO(content), read_only=True)
+    assert list(workbook.active.values)[1][0] == timestamp.isoformat()
+
+
+def test_all_report_types_export_each_format(
+    inventory_api: tuple[TestClient, dict[str, UUID], Engine],
+) -> None:
+    client, _, engine = inventory_api
+    with Session(engine) as session:
+        role = session.scalar(select(Role).where(Role.code == RoleCode.SYSTEM_ADMINISTRATOR))
+        assert role is not None
+        existing = set(
+            session.scalars(
+                select(RolePermission.permission_id).where(RolePermission.role_id == role.id)
+            )
+        )
+        for permission in session.scalars(select(Permission)):
+            if permission.id not in existing:
+                session.add(RolePermission(role_id=role.id, permission_id=permission.id))
+        session.commit()
+    headers = _headers(_token(client, RoleCode.SYSTEM_ADMINISTRATOR))
+    for report in (
+        "current-stock",
+        "departmental-stock",
+        "stock-movements",
+        "goods-received",
+        "stock-issuing",
+        "outstanding-requisitions",
+        "approved-rejected-requisitions",
+        "low-stock",
+        "stocktake-variance",
+        "expired-damaged-stock",
+        "disposals",
+        "user-activity",
+    ):
+        for export_format in ("csv", "xlsx", "pdf"):
+            response = client.get(
+                f"/api/v1/reports/{report}",
+                headers=headers,
+                params={"format": export_format, "export_all": True},
+            )
+            assert response.status_code == 200, (report, export_format, response.text)
+            if export_format == "csv":
+                assert next(csv.reader(StringIO(response.content.decode("utf-8-sig"))))
+            elif export_format == "xlsx":
+                workbook = load_workbook(BytesIO(response.content), read_only=True)
+                assert next(workbook.active.values)
+            else:
+                assert response.content.startswith(b"%PDF")
 
 
 def test_notifications_cover_requisitions_and_low_stock_and_are_user_scoped(

@@ -247,13 +247,15 @@ lot-level tracking is designed.
   `start_date`, `end_date`, `category_id`, `department_id`, `store_id`,
   `item_id`, and `transaction_type`; unsupported filters for a report return
   `422`. Results support `offset` and `limit` (default 10,000, maximum
-  50,000); JSON includes the total matching row count.
+  50,000); JSON includes the total matching row count. Set `export_all=true`
+  for a download of all matching rows rather than a single page.
 - The departmental stock report is based on posted stock issues less accepted
   returns in the selected date range. It reports net movement, not the
   department's physical on-hand balance, which the current data model does not
   track.
 - `GET /api/v1/audit-logs` is read-only and filterable by date, actor, module,
   action, and record reference. CSV export requires `audit_logs:export`;
+  `format=csv&export_all=true` exports all matching entries in one request.
   ordinary API routes do not permit updating or deleting audit events.
   Records include the actor, action/module, polymorphic record reference,
   before/after values, remote address, and request method/path, request ID, and

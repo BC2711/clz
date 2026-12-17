@@ -57,6 +57,8 @@ def xlsx_bytes(
                 value = str(value)
             elif isinstance(value, Decimal):
                 value = float(value)
+            elif isinstance(value, datetime) and value.tzinfo is not None:
+                value = value.isoformat()
             values.append(value)
         worksheet.append(values)
     worksheet.freeze_panes = "A2"

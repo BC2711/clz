@@ -68,6 +68,7 @@ export function ReportDetailPage() {
   const [storeId, setStoreId] = useState('')
   const [page, setPage] = useState(1)
   const [exportError, setExportError] = useState('')
+  const [exporting, setExporting] = useState<ReportFormat | null>(null)
   const canFilterDates = !['current-stock', 'low-stock'].includes(reportId)
   const filters = useMemo<ReportFilters>(
     () => ({
@@ -123,12 +124,15 @@ export function ReportDetailPage() {
 
   async function handleExport(format: ReportFormat) {
     setExportError('')
+    setExporting(format)
     try {
       await downloadReport(reportNameById[reportId], filters, format)
     } catch (error) {
       setExportError(
         error instanceof Error ? error.message : 'The report could not be exported.',
       )
+    } finally {
+      setExporting(null)
     }
   }
 
@@ -175,23 +179,26 @@ export function ReportDetailPage() {
               <button
                 className="inventory-button inventory-button--secondary"
                 type="button"
+                disabled={!canRead || exporting !== null || Boolean(dateFrom && dateTo && dateFrom > dateTo)}
                 onClick={() => void handleExport('csv')}
               >
-                <ArrowDownToLine size={15} /> CSV
+                <ArrowDownToLine size={15} /> {exporting === 'csv' ? 'Exporting…' : 'CSV'}
               </button>
               <button
                 className="inventory-button inventory-button--secondary"
                 type="button"
+                disabled={!canRead || exporting !== null || Boolean(dateFrom && dateTo && dateFrom > dateTo)}
                 onClick={() => void handleExport('xlsx')}
               >
-                <FileSpreadsheet size={15} /> Excel
+                <FileSpreadsheet size={15} /> {exporting === 'xlsx' ? 'Exporting…' : 'Excel'}
               </button>
               <button
                 className="inventory-button inventory-button--secondary"
                 type="button"
+                disabled={!canRead || exporting !== null || Boolean(dateFrom && dateTo && dateFrom > dateTo)}
                 onClick={() => void handleExport('pdf')}
               >
-                <FileText size={15} /> PDF
+                <FileText size={15} /> {exporting === 'pdf' ? 'Exporting…' : 'PDF'}
               </button>
             </>
           )}

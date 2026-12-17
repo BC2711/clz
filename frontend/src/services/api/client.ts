@@ -103,7 +103,15 @@ apiClient.interceptors.request.use((config) => {
 
 apiClient.interceptors.response.use(
   (response) => response,
-  (error: unknown) => {
+  async (error: unknown) => {
+    if (axios.isAxiosError(error) && error.response?.data instanceof Blob) {
+      const body = await error.response.data.text()
+      try {
+        error.response.data = JSON.parse(body)
+      } catch (parseError) {
+        if (!(parseError instanceof SyntaxError)) throw parseError
+      }
+    }
     const apiError = normalizeApiError(error)
     if (
       apiError.status === 401 &&
