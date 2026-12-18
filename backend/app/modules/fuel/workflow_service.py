@@ -39,7 +39,17 @@ from app.modules.fuel.schemas import (
     FuelRequestCreate,
     FuelReversalCreate,
 )
-from app.modules.fuel.service import _audit, _balance, _commit, _error, _flush, _utc, get_pump
+from app.modules.fuel.service import (
+    _audit,
+    _balance,
+    _commit,
+    _error,
+    _flush,
+    _idempotent_result,
+    _persist_idempotent,
+    _utc,
+    get_pump,
+)
 from app.modules.identity.dependencies import AuthenticatedUser
 from app.modules.procurement.models import Supplier
 
@@ -55,6 +65,18 @@ def create_request(
 ) -> FuelRequest:
     if payload.department_id not in actor.department_ids:
         _error(403, "DEPARTMENT_SCOPE", "You can only request fuel for your own department.")
+    replay_query = (
+        select(FuelRequest).where(
+            FuelRequest.client_transaction_id == payload.client_transaction_id
+        )
+        if payload.client_transaction_id is not None
+        else None
+    )
+    existing = _idempotent_result(
+        session, replay_query, payload, actor_id=actor.id, action="request_submitted"
+    )
+    if existing is not None:
+        return existing
     asset = session.scalar(
         select(FuelAsset).where(FuelAsset.id == payload.asset_id).with_for_update()
     )
@@ -77,7 +99,11 @@ def create_request(
         updated_by_id=actor.id,
     )
     session.add(item)
-    _flush(session)
+    existing = _persist_idempotent(
+        session, replay_query, payload, actor_id=actor.id, action="request_submitted", flush=True
+    )
+    if existing is not None:
+        return existing
     _audit(
         session,
         action="request_submitted",
@@ -105,6 +131,15 @@ def decide_request(
     if item.status != "submitted":
         _error(409, "FUEL_REQUEST_FINALIZED", "Only submitted fuel requests may be reviewed.")
     if item.requested_by_id == actor_id:
+        _audit(
+            session,
+            action="request_self_review_denied",
+            entity_type="fuel_request",
+            entity_id=item.id,
+            actor_id=actor_id,
+            remote_address=remote_address,
+        )
+        _commit(session)
         _error(403, "FUEL_APPROVER_REQUIRED", "A different authorized user must review requests.")
     item.status = payload.decision
     item.decided_by_id = actor_id
@@ -133,6 +168,16 @@ def decide_request(
 def create_issue(
     session: Session, payload: FuelIssueCreate, *, actor_id: UUID, remote_address: str | None
 ) -> FuelIssue:
+    replay_query = (
+        select(FuelIssue).where(FuelIssue.client_transaction_id == payload.client_transaction_id)
+        if payload.client_transaction_id is not None
+        else None
+    )
+    existing = _idempotent_result(
+        session, replay_query, payload, actor_id=actor_id, action="issue_created"
+    )
+    if existing is not None:
+        return existing
     request = session.get(FuelRequest, payload.request_id)
     if request is None or request.status != "approved":
         _error(422, "FUEL_REQUEST_NOT_APPROVED", "An approved fuel request is required.")
@@ -155,8 +200,10 @@ def create_issue(
         remote_address=remote_address,
         after=payload.model_dump(mode="json"),
     )
-    _commit(session)
-    return issue
+    existing = _persist_idempotent(
+        session, replay_query, payload, actor_id=actor_id, action="issue_created"
+    )
+    return existing if existing is not None else issue
 
 
 def _issue(session: Session, issue_id: UUID, *, lock: bool = False) -> FuelIssue:
@@ -480,6 +527,18 @@ def create_receipt(
     actor_id: UUID,
     remote_address: str | None,
 ) -> FuelReceiptResponse:
+    replay_query = (
+        select(FuelReceipt).where(
+            FuelReceipt.client_transaction_id == payload.client_transaction_id
+        )
+        if payload.client_transaction_id is not None
+        else None
+    )
+    existing = _idempotent_result(
+        session, replay_query, payload, actor_id=actor_id, action="receipt_created"
+    )
+    if existing is not None:
+        return receipt_response(session, existing)
     supplier = session.get(Supplier, payload.supplier_id)
     fuel_type = session.get(FuelType, payload.fuel_type_id)
     if supplier is None or not supplier.is_active:
@@ -524,8 +583,10 @@ def create_receipt(
         remote_address=remote_address,
         after=payload.model_dump(mode="json"),
     )
-    _commit(session)
-    return receipt_response(session, receipt)
+    existing = _persist_idempotent(
+        session, replay_query, payload, actor_id=actor_id, action="receipt_created"
+    )
+    return receipt_response(session, existing if existing is not None else receipt)
 
 
 def create_adjustment(
@@ -690,6 +751,18 @@ def decide_correction(
     if correction.status != "submitted":
         _error(409, "FUEL_CORRECTION_FINALIZED", "Only submitted corrections can be reviewed.")
     if correction.created_by_id is None or correction.created_by_id == actor_id:
+        _audit(
+            session,
+            action="correction_review_denied",
+            entity_type="fuel_adjustment"
+            if isinstance(correction, FuelAdjustment)
+            else "fuel_reversal",
+            entity_id=correction.id,
+            actor_id=actor_id,
+            remote_address=remote_address,
+            after={"reason": "independent_approver_required"},
+        )
+        _commit(session)
         _error(
             403, "FUEL_APPROVER_REQUIRED", "A different authorized user must review corrections."
         )

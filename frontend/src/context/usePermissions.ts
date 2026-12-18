@@ -136,12 +136,13 @@ export function getRoutePermissionRequirements(
   }
 
   if (path === '/fuel' || path === '/fuel/') {
-    return ['fuel:read', 'fuel:manage', 'fuel:request', 'fuel:review_requests', 'fuel:approve_corrections']
+    return ['fuel:read', 'fuel:manage', 'fuel:request', 'fuel:review_requests', 'fuel:approve_corrections', 'fuel:stock_read', 'fuel:usage_reports_read']
   }
   if (path === '/fuel/requests') {
     return ['fuel:request', 'fuel:review_requests', 'fuel:manage']
   }
   if (path === '/fuel/approvals') return ['fuel:review_requests']
+  if (path === '/fuel/reports') return ['fuel:read', 'fuel:manage', 'fuel:stock_read', 'fuel:usage_reports_read']
   if (path === '/fuel/adjustments' || path === '/fuel/reconciliations') {
     return ['fuel:read', 'fuel:manage', 'fuel:approve_corrections']
   }

@@ -150,7 +150,9 @@ pumps, assignments, receipts, requests, approvals, issuing, vehicle and boat
 registers, reconciliations, adjustments, reports, and history sections. These
 screens require the fuel backend and its migrations and seed data. Navigation
 and actions use the account's fuel permissions; user activity reports also
-require audit-log permissions. Supplier selection uses the existing supplier
+require audit-log permissions. Procurement's limited stock-report and Finance's
+aggregate-usage-report permissions do not grant full operational fuel access.
+Supplier selection uses the existing supplier
 catalog when authorized, otherwise an existing supplier ID must be entered.
 Approvals and corrections remain subject to the backend's separation-of-duties
 checks. A reconciliation captures a fresh ledger snapshot before counting;

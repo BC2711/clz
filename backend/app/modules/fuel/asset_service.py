@@ -24,7 +24,13 @@ from app.modules.fuel.schemas import (
     FuelConsumptionCreate,
     FuelConsumptionResponse,
 )
-from app.modules.fuel.service import _audit, _commit, _error
+from app.modules.fuel.service import (
+    _audit,
+    _commit,
+    _error,
+    _idempotent_result,
+    _persist_idempotent,
+)
 from app.modules.identity.models import Department
 
 
@@ -235,6 +241,24 @@ def create_consumption(
     actor_id: UUID,
     remote_address: str | None,
 ) -> FuelConsumptionResponse:
+    replay_query = (
+        select(FuelConsumptionMeasurement).where(
+            FuelConsumptionMeasurement.client_transaction_id == payload.client_transaction_id
+        )
+        if payload.client_transaction_id is not None
+        else None
+    )
+    context = {"asset_id": str(asset_id)}
+    existing = _idempotent_result(
+        session,
+        replay_query,
+        payload,
+        actor_id=actor_id,
+        action="consumption_recorded",
+        context=context,
+    )
+    if existing is not None:
+        return consumption_response(existing)
     asset = get_asset(session, asset_id, lock=True)
     if session.get(FuelType, payload.fuel_type_id) is None:
         _error(422, "INVALID_FUEL_TYPE", "Fuel type does not exist.")
@@ -258,5 +282,12 @@ def create_consumption(
         remote_address=remote_address,
         after={"asset_id": str(asset.id), **payload.model_dump(mode="json")},
     )
-    _commit(session)
-    return consumption_response(measurement)
+    existing = _persist_idempotent(
+        session,
+        replay_query,
+        payload,
+        actor_id=actor_id,
+        action="consumption_recorded",
+        context=context,
+    )
+    return consumption_response(existing if existing is not None else measurement)

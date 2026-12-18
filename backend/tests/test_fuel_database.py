@@ -3,6 +3,8 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from importlib.util import module_from_spec, spec_from_file_location
+from pathlib import Path
 from threading import Barrier
 
 import pytest
@@ -85,6 +87,59 @@ def test_fuel_schemas_validate_unknowns_and_manual_readings() -> None:
         FuelPumpAssignmentCreate(
             pump_id=uuid.uuid4(), storage_unit_id=uuid.uuid4(), starts_at=datetime.now()
         )
+
+
+def test_fuel_report_permission_migration_preserves_custom_grants(monkeypatch) -> None:
+    path = (
+        Path(__file__).resolve().parents[1]
+        / "alembic"
+        / "versions"
+        / "20261218_0016_fuel_report_permissions.py"
+    )
+    spec = spec_from_file_location("fuel_report_permission_migration", path)
+    assert spec is not None and spec.loader is not None
+    migration = module_from_spec(spec)
+    spec.loader.exec_module(migration)
+    engine = create_engine("sqlite+pysqlite:///:memory:")
+    with engine.begin() as connection:
+        connection.exec_driver_sql(
+            "CREATE TABLE permissions (id CHAR(32) PRIMARY KEY, code TEXT UNIQUE, description TEXT)"
+        )
+        connection.exec_driver_sql("CREATE TABLE roles (id CHAR(32) PRIMARY KEY, code TEXT UNIQUE)")
+        connection.exec_driver_sql(
+            "CREATE TABLE role_permissions (id CHAR(32) PRIMARY KEY, role_id CHAR(32), "
+            "permission_id CHAR(32), UNIQUE (role_id, permission_id))"
+        )
+        connection.exec_driver_sql(
+            "INSERT INTO roles (id, code) VALUES (?, ?), (?, ?), (?, ?)",
+            (
+                uuid.uuid4().hex,
+                "procurement",
+                uuid.uuid4().hex,
+                "finance",
+                uuid.uuid4().hex,
+                "custom",
+            ),
+        )
+        monkeypatch.setattr(migration.op, "get_bind", lambda: connection)
+        migration.upgrade()
+        assert connection.scalar(text("SELECT count(*) FROM role_permissions")) == 2
+        connection.exec_driver_sql(
+            "INSERT INTO role_permissions (id, role_id, permission_id) "
+            "SELECT ?, roles.id, permissions.id FROM roles, permissions "
+            "WHERE roles.code = 'custom' AND permissions.code = 'fuel:stock_read'",
+            (uuid.uuid4().hex,),
+        )
+        with pytest.raises(RuntimeError, match="custom roles"):
+            migration.downgrade()
+        connection.exec_driver_sql(
+            "DELETE FROM role_permissions WHERE role_id = "
+            "(SELECT id FROM roles WHERE code = 'custom')"
+        )
+        migration.downgrade()
+        assert connection.scalar(text("SELECT count(*) FROM permissions")) == 0
+        assert connection.scalar(text("SELECT count(*) FROM role_permissions")) == 0
+    engine.dispose()
 
 
 @pytest.fixture
@@ -668,6 +723,61 @@ def test_postgres_concurrent_withdrawals_cannot_overdraw(pg_engine) -> None:
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         assert sorted(pool.map(withdraw, adjustment_ids)) == ["posted", "rejected"]
+
+
+def test_postgres_concurrent_receipt_creation_replays_once(pg_engine) -> None:
+    with Session(pg_engine, expire_on_commit=False) as session:
+        user, storage = _setup_storage(session)
+        supplier = Supplier(code=uuid.uuid4().hex, name="Test supplier")
+        session.add(supplier)
+        session.commit()
+        payload = FuelReceiptCreate(
+            reference=uuid.uuid4().hex,
+            client_transaction_id=uuid.uuid4(),
+            supplier_id=supplier.id,
+            delivery_reference="NOTE",
+            fuel_type_id=storage.fuel_type_id,
+            litres_received=Decimal("10"),
+            received_at=datetime.now(UTC),
+            lines=[{"storage_unit_id": storage.id, "litres": "10"}],
+        )
+        user_id = user.id
+
+    barrier = Barrier(2)
+
+    def submit() -> uuid.UUID:
+        with Session(pg_engine, expire_on_commit=False) as session:
+            barrier.wait(timeout=10)
+            return create_receipt(session, payload, actor_id=user_id, remote_address=None).id
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        ids = list(pool.map(lambda _: submit(), range(2)))
+    assert ids[0] == ids[1]
+    with Session(pg_engine) as session:
+        assert (
+            len(
+                list(
+                    session.scalars(
+                        select(FuelReceipt).where(
+                            FuelReceipt.client_transaction_id == payload.client_transaction_id
+                        )
+                    )
+                )
+            )
+            == 1
+        )
+        assert (
+            len(
+                list(
+                    session.scalars(
+                        select(AuditLog).where(
+                            AuditLog.entity_id == ids[0], AuditLog.action == "fuel.receipt_created"
+                        )
+                    )
+                )
+            )
+            == 1
+        )
 
 
 def test_postgres_receipt_posting_is_atomic_and_serialized(pg_engine) -> None:

@@ -11,6 +11,8 @@ class RoleCode(StrEnum):
 
 class PermissionCode(StrEnum):
     FUEL_READ = "fuel:read"
+    FUEL_STOCK_READ = "fuel:stock_read"
+    FUEL_USAGE_REPORTS_READ = "fuel:usage_reports_read"
     FUEL_MANAGE = "fuel:manage"
     FUEL_REQUEST = "fuel:request"
     FUEL_REVIEW_REQUESTS = "fuel:review_requests"
@@ -88,6 +90,7 @@ ROLE_PERMISSIONS: dict[RoleCode, frozenset[PermissionCode]] = {
     RoleCode.PROCUREMENT: frozenset(
         {
             PermissionCode.FUEL_REVIEW_REQUESTS,
+            PermissionCode.FUEL_STOCK_READ,
             PermissionCode.REQUISITIONS_READ,
             PermissionCode.REQUISITIONS_REVIEW,
             PermissionCode.LOW_STOCK_READ,
@@ -102,6 +105,7 @@ ROLE_PERMISSIONS: dict[RoleCode, frozenset[PermissionCode]] = {
     ),
     RoleCode.FINANCE: frozenset(
         {
+            PermissionCode.FUEL_USAGE_REPORTS_READ,
             PermissionCode.EXPENDITURE_REQUESTS_READ,
             PermissionCode.EXPENDITURE_REQUESTS_REVIEW,
             PermissionCode.PURCHASE_ORDERS_READ,
@@ -142,6 +146,8 @@ ROLE_PERMISSIONS: dict[RoleCode, frozenset[PermissionCode]] = {
 
 PERMISSION_DESCRIPTIONS = {
     PermissionCode.FUEL_READ: "View fuel storage, pumps, readings, and movements.",
+    PermissionCode.FUEL_STOCK_READ: "View the fuel stock report.",
+    PermissionCode.FUEL_USAGE_REPORTS_READ: "View aggregate fuel issue and usage reports.",
     PermissionCode.FUEL_MANAGE: "Manage fuel storage, pumps, assignments, and meter readings.",
     PermissionCode.FUEL_REQUEST: "Create and view own fuel requests.",
     PermissionCode.FUEL_REVIEW_REQUESTS: "Review fuel requests.",

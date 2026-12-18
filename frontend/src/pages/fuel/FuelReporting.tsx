@@ -78,14 +78,20 @@ function RowsTable({ rows, columns }: { rows: FuelRow[]; columns?: string[] }) {
 }
 
 export function FuelReports({ history = false }: { history?: boolean }) {
-  const { hasPermission } = usePermissions()
-  const [name, setName] = useState<ReportName>(history ? 'drum-movements' : 'receipts')
+  const { hasPermission, hasAnyPermission } = usePermissions()
+  const canReadAll = hasAnyPermission(['fuel:read', 'fuel:manage'])
+  const permittedReports = reports.filter(([value]) =>
+    (canReadAll || (value === 'stock' && hasPermission('fuel:stock_read')) ||
+      (['daily-issues', 'weekly-issues', 'monthly-issues', 'departmental-usage'].includes(value) && hasPermission('fuel:usage_reports_read'))) &&
+    (value !== 'user-activity' || hasPermission('audit_logs:read')),
+  )
+  const [name, setName] = useState<ReportName>(history ? 'drum-movements' : permittedReports[0]?.[0] ?? 'receipts')
   const [filters, setFilters] = useState<Partial<Record<ReportFilter, string>>>({})
   const [page, setPage] = useState(0)
   const [search, setSearch] = useState('')
   const [error, setError] = useState<unknown>(null)
   const [exporting, setExporting] = useState(false)
-  const catalog = useFuelCatalog({ types: true, drums: true, assets: true })
+  const catalog = useFuelCatalog({ types: canReadAll, drums: canReadAll, assets: canReadAll })
   const allowed = supported[name]
   const invalidDate = !!filters.start_date && !!filters.end_date && filters.start_date > filters.end_date
   const params: FuelFilters = { offset: page * 20, limit: 20 }
@@ -110,13 +116,13 @@ export function FuelReports({ history = false }: { history?: boolean }) {
     <p>Reports use posted ledger movements. Fuel issued is not fuel consumed; consumption reports use separately measured evidence. Downloads include the selected page before the local page search.</p>
     <Feedback error={catalog.error} />
     <div className="transaction-form-grid">
-      {!history && <label className="workflow-field"><span>Report</span><select value={name} onChange={(event) => { setName(event.target.value as ReportName); setFilters({}); setPage(0); setSearch('') }}>{reports.filter(([value]) => value !== 'user-activity' || hasPermission('audit_logs:read')).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>}
+      {!history && <label className="workflow-field"><span>Report</span><select value={name} onChange={(event) => { setName(event.target.value as ReportName); setFilters({}); setPage(0); setSearch('') }}>{permittedReports.map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>}
       {allowed.includes('start_date') && <label className="workflow-field"><span>From (UTC)</span><input type="date" value={filters.start_date ?? ''} onChange={(e) => setFilter('start_date', e.target.value)} /></label>}
       {allowed.includes('end_date') && <label className="workflow-field"><span>To (UTC)</span><input type="date" value={filters.end_date ?? ''} onChange={(e) => setFilter('end_date', e.target.value)} /></label>}
-      {allowed.includes('fuel_type_id') && <label className="workflow-field"><span>Fuel type</span><select value={filters.fuel_type_id ?? ''} onChange={(e) => setFilter('fuel_type_id', e.target.value)}><option value="">All types</option>{catalog.types.data?.map((type) => <option key={type.id} value={type.id}>{type.name}</option>)}</select></label>}
-      {allowed.includes('storage_unit_id') && <label className="workflow-field"><span>Drum</span><select value={filters.storage_unit_id ?? ''} onChange={(e) => setFilter('storage_unit_id', e.target.value)}><option value="">All drums</option>{catalog.drums.data?.map((drum) => <option key={drum.id} value={drum.id}>{drum.code}</option>)}</select></label>}
+      {allowed.includes('fuel_type_id') && <label className="workflow-field"><span>Fuel type{canReadAll ? '' : ' ID'}</span>{canReadAll ? <select value={filters.fuel_type_id ?? ''} onChange={(e) => setFilter('fuel_type_id', e.target.value)}><option value="">All types</option>{catalog.types.data?.map((type) => <option key={type.id} value={type.id}>{type.name}</option>)}</select> : <input value={filters.fuel_type_id ?? ''} onChange={(e) => setFilter('fuel_type_id', e.target.value)} placeholder="All types" />}</label>}
+      {allowed.includes('storage_unit_id') && <label className="workflow-field"><span>Drum{canReadAll ? '' : ' ID'}</span>{canReadAll ? <select value={filters.storage_unit_id ?? ''} onChange={(e) => setFilter('storage_unit_id', e.target.value)}><option value="">All drums</option>{catalog.drums.data?.map((drum) => <option key={drum.id} value={drum.id}>{drum.code}</option>)}</select> : <input value={filters.storage_unit_id ?? ''} onChange={(e) => setFilter('storage_unit_id', e.target.value)} placeholder="All drums" />}</label>}
       {allowed.includes('department_id') && <label className="workflow-field"><span>Department ID</span><input value={filters.department_id ?? ''} onChange={(e) => setFilter('department_id', e.target.value)} placeholder="All departments" /></label>}
-      {allowed.includes('asset_id') && <label className="workflow-field"><span>Asset</span><select value={filters.asset_id ?? ''} onChange={(e) => setFilter('asset_id', e.target.value)}><option value="">All assets</option>{catalog.assets.data?.map((asset) => <option key={asset.id} value={asset.id}>{asset.code} · {asset.name}</option>)}</select></label>}
+      {allowed.includes('asset_id') && <label className="workflow-field"><span>Asset{canReadAll ? '' : ' ID'}</span>{canReadAll ? <select value={filters.asset_id ?? ''} onChange={(e) => setFilter('asset_id', e.target.value)}><option value="">All assets</option>{catalog.assets.data?.map((asset) => <option key={asset.id} value={asset.id}>{asset.code} · {asset.name}</option>)}</select> : <input value={filters.asset_id ?? ''} onChange={(e) => setFilter('asset_id', e.target.value)} placeholder="All assets" />}</label>}
       <label className="workflow-field"><span>Search this page</span><input value={search} onChange={(e) => setSearch(e.target.value)} /></label>
     </div>
     {invalidDate && <div className="workflow-error" role="alert">The start date must not be after the end date.</div>}

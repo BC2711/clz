@@ -25,6 +25,15 @@ DatabaseSession = Annotated[Session, Depends(get_db)]
 FuelReader = Annotated[
     AuthenticatedUser, Depends(require_any_permission("fuel:read", "fuel:manage"))
 ]
+FuelReportReader = Annotated[
+    AuthenticatedUser,
+    Depends(
+        require_any_permission(
+            "fuel:read", "fuel:manage", "fuel:stock_read", "fuel:usage_reports_read"
+        )
+    ),
+]
+USAGE_REPORTS = {"daily-issues", "weekly-issues", "monthly-issues", "departmental-usage"}
 
 
 @router.get("/dashboard")
@@ -37,7 +46,7 @@ def report(
     report_name: FuelReportName,
     request: Request,
     session: DatabaseSession,
-    actor: FuelReader,
+    actor: FuelReportReader,
     start_date: date | None = None,
     end_date: date | None = None,
     fuel_type_id: UUID | None = None,
@@ -48,6 +57,18 @@ def report(
     offset: Annotated[int, Query(ge=0)] = 0,
     limit: Annotated[int, Query(ge=1, le=5000)] = 100,
 ) -> FuelReportResponse | Response:
+    if not (
+        {"fuel:read", "fuel:manage"}.intersection(actor.permissions)
+        or (report_name == "stock" and actor.has_permission("fuel:stock_read"))
+        or (report_name in USAGE_REPORTS and actor.has_permission("fuel:usage_reports_read"))
+    ):
+        _deny_report_access(
+            session,
+            request,
+            actor,
+            report_name=f"fuel-{report_name}",
+            required_permissions={"fuel:read", "fuel:manage"},
+        )
     if report_name == "user-activity" and "audit_logs:read" not in actor.permissions:
         _deny_report_access(
             session,

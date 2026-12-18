@@ -1,3 +1,4 @@
+import re
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -50,6 +51,262 @@ def test_fuel_excel_preserves_decimal_precision() -> None:
     sheet = load_workbook(BytesIO(data), read_only=True).active
     assert sheet is not None
     assert list(sheet.values)[1][0] == str(value)
+
+
+def test_client_transaction_retries_are_actor_and_payload_bound(fuel_api) -> None:
+    client, engine, ids = fuel_api
+    stores = _headers(client)
+    admin = _headers(client, RoleCode.SYSTEM_ADMINISTRATOR)
+    requester = _headers(client, RoleCode.DEPARTMENT_USER)
+    drum = _storage(client, stores, ids["diesel"], "RETRY-DRUM")
+    asset = client.post(
+        "/api/v1/fuel/assets",
+        headers=stores,
+        json={
+            "code": "RETRY-VEHICLE",
+            "name": "Vehicle",
+            "asset_type": "vehicle",
+            "department_id": str(ids["department"]),
+            "registration_number": "RETRY-REG",
+        },
+    ).json()
+    request_payload = {
+        "reference": "RETRY-REQUEST",
+        "client_transaction_id": str(uuid4()),
+        "department_id": str(ids["department"]),
+        "asset_id": asset["id"],
+        "fuel_type_id": str(ids["diesel"]),
+        "litres_requested": "10",
+        "destination": "Depot",
+        "purpose": "Trip",
+        "required_date": datetime.now(UTC).date().isoformat(),
+    }
+    request = client.post("/api/v1/fuel/requests", headers=requester, json=request_payload)
+    assert request.status_code == 201, request.text
+    request_id = request.json()["id"]
+    with Session(engine) as session:
+        role = session.scalar(select(Role).where(Role.code == RoleCode.DEPARTMENT_USER.value))
+        permission = session.scalar(
+            select(Permission).where(Permission.code == PermissionCode.FUEL_REVIEW_REQUESTS.value)
+        )
+        session.add(RolePermission(role_id=role.id, permission_id=permission.id))
+        session.commit()
+    assert (
+        client.post(
+            f"/api/v1/fuel/requests/{request_id}/decision",
+            headers=requester,
+            json={"decision": "approved"},
+        ).status_code
+        == 403
+    )
+    assert (
+        client.post(
+            f"/api/v1/fuel/requests/{request_id}/decision",
+            headers=admin,
+            json={"decision": "approved"},
+        ).status_code
+        == 200
+    )
+    retried = client.post("/api/v1/fuel/requests", headers=requester, json=request_payload)
+    assert retried.status_code == 201 and retried.json()["id"] == request_id
+    assert retried.json()["status"] == "approved"
+    assert (
+        client.post(
+            "/api/v1/fuel/requests",
+            headers=requester,
+            json={**request_payload, "destination": "Different"},
+        ).status_code
+        == 409
+    )
+
+    issue_payload = {
+        "reference": "RETRY-ISSUE",
+        "client_transaction_id": str(uuid4()),
+        "request_id": request_id,
+        "driver_or_operator": "Operator",
+    }
+    issue = client.post("/api/v1/fuel/issues", headers=stores, json=issue_payload)
+    assert issue.status_code == 201, issue.text
+    assert (
+        client.post("/api/v1/fuel/issues", headers=stores, json=issue_payload).json()["id"]
+        == issue.json()["id"]
+    )
+    assert client.post("/api/v1/fuel/issues", headers=admin, json=issue_payload).status_code == 409
+
+    receipt_payload = {
+        "reference": "RETRY-RECEIPT",
+        "client_transaction_id": str(uuid4()),
+        "supplier_id": str(ids["supplier"]),
+        "delivery_reference": "NOTE",
+        "fuel_type_id": str(ids["diesel"]),
+        "litres_received": "10",
+        "received_at": datetime.now(UTC).isoformat(),
+        "lines": [{"storage_unit_id": drum["id"], "litres": "10"}],
+    }
+    receipt = client.post("/api/v1/fuel/receipts", headers=stores, json=receipt_payload)
+    assert receipt.status_code == 201, receipt.text
+    receipt_id = receipt.json()["id"]
+    assert (
+        client.post(f"/api/v1/fuel/receipts/{receipt_id}/post", headers=stores).status_code == 200
+    )
+    replay = client.post("/api/v1/fuel/receipts", headers=stores, json=receipt_payload)
+    assert replay.status_code == 201 and replay.json()["id"] == receipt_id
+    assert replay.json()["status"] == "posted"
+    assert (
+        client.post(
+            "/api/v1/fuel/receipts", headers=stores, json={**receipt_payload, "notes": "changed"}
+        ).status_code
+        == 409
+    )
+    assert (
+        client.post("/api/v1/fuel/receipts", headers=admin, json=receipt_payload).status_code == 409
+    )
+    assert (
+        len(client.get(f"/api/v1/fuel/storage-units/{drum['id']}/movements", headers=stores).json())
+        == 1
+    )
+
+    now = datetime.now(UTC)
+    measurement = {
+        "client_transaction_id": str(uuid4()),
+        "fuel_type_id": str(ids["diesel"]),
+        "period_start": (now - timedelta(days=2)).isoformat(),
+        "period_end": (now - timedelta(days=1)).isoformat(),
+        "start_reading": "1",
+        "end_reading": "101",
+        "litres_consumed": "10",
+        "evidence_reference": "Log",
+    }
+    endpoint = f"/api/v1/fuel/assets/{asset['id']}/consumption"
+    created = client.post(endpoint, headers=stores, json=measurement)
+    assert created.status_code == 201, created.text
+    assert (
+        client.post(endpoint, headers=stores, json=measurement).json()["id"] == created.json()["id"]
+    )
+    assert (
+        client.post(
+            endpoint, headers=stores, json={**measurement, "litres_consumed": "11"}
+        ).status_code
+        == 409
+    )
+    assert (
+        client.post(
+            f"/api/v1/fuel/assets/{uuid4()}/consumption", headers=stores, json=measurement
+        ).status_code
+        == 409
+    )
+    with Session(engine) as session:
+        assert (
+            session.scalar(
+                select(AuditLog).where(
+                    AuditLog.action == "fuel.request_self_review_denied",
+                    AuditLog.entity_id == UUID(request_id),
+                    AuditLog.actor_id == ids["department_user"],
+                )
+            )
+            is not None
+        )
+        assert (
+            len(
+                list(
+                    session.scalars(
+                        select(AuditLog).where(
+                            AuditLog.action == "fuel.receipt_created",
+                            AuditLog.entity_id == UUID(receipt_id),
+                        )
+                    )
+                )
+            )
+            == 1
+        )
+
+
+def test_limited_fuel_report_permissions_and_denials_are_audited(fuel_api) -> None:
+    client, engine, ids = fuel_api
+    procurement = _headers(client, RoleCode.PROCUREMENT)
+    finance = _headers(client, RoleCode.FINANCE)
+    requester = _headers(client, RoleCode.DEPARTMENT_USER)
+    assert client.get("/api/v1/fuel/reports/stock", headers=procurement).status_code == 200
+    assert client.get("/api/v1/fuel/reports/issues", headers=procurement).status_code == 403
+    assert client.get("/api/v1/fuel/dashboard", headers=procurement).status_code == 403
+    assert client.get("/api/v1/fuel/reports/departmental-usage", headers=finance).status_code == 200
+    assert client.get("/api/v1/fuel/reports/stock", headers=finance).status_code == 403
+    assert client.get("/api/v1/fuel/reports/user-activity", headers=finance).status_code == 403
+    assert client.post("/api/v1/fuel/receipts", headers=requester, json={}).status_code == 403
+    with Session(engine) as session:
+        denied = list(
+            session.scalars(
+                select(AuditLog).where(
+                    AuditLog.action == "authorization.permission_denied",
+                    AuditLog.actor_id == ids["finance"],
+                )
+            )
+        )
+        assert any(
+            row.after_data and row.after_data.get("report") == "fuel-stock" for row in denied
+        )
+
+
+def test_all_fuel_endpoints_require_authentication(fuel_api) -> None:
+    client, _, _ = fuel_api
+    routes = {
+        path: operations
+        for path, operations in app.openapi()["paths"].items()
+        if path.startswith("/api/v1/fuel")
+    }
+    assert routes
+    for template, operations in routes.items():
+        path = re.sub(
+            r"\{([^}]+)\}",
+            lambda match: "stock" if match.group(1) == "report_name" else str(uuid4()),
+            template,
+        )
+        for method in operations:
+            response = client.request(
+                method, path, json={} if method in {"post", "patch"} else None
+            )
+            assert response.status_code == 401, (method, path, response.text)
+
+
+def test_fuel_self_review_denials_are_audited(fuel_api) -> None:
+    client, engine, ids = fuel_api
+    stores = _headers(client)
+    admin = _headers(client, RoleCode.SYSTEM_ADMINISTRATOR)
+    drum = _storage(client, stores, ids["diesel"], "SELF-REVIEW")
+    correction = client.post(
+        "/api/v1/fuel/adjustments",
+        headers=admin,
+        json={
+            "reference": "SELF-REVIEW",
+            "storage_unit_id": drum["id"],
+            "adjustment_type": "opening",
+            "litres_delta": "1",
+            "reason": "Initial count",
+        },
+    )
+    assert correction.status_code == 201
+    result = client.post(
+        f"/api/v1/fuel/adjustments/{correction.json()['id']}/decision",
+        headers=admin,
+        json={"decision": "approved"},
+    )
+    assert result.status_code == 403
+    assert (
+        Decimal(
+            client.get(f"/api/v1/fuel/storage-units/{drum['id']}", headers=stores).json()[
+                "balance_litres"
+            ]
+        )
+        == 0
+    )
+    with Session(engine) as session:
+        event = session.scalar(
+            select(AuditLog).where(
+                AuditLog.action == "fuel.correction_review_denied",
+                AuditLog.entity_id == UUID(correction.json()["id"]),
+            )
+        )
+        assert event is not None and event.actor_id == ids["system_administrator"]
 
 
 def test_reconciliation_approval_and_low_stock_thresholds(fuel_api) -> None:
@@ -345,6 +602,7 @@ def fuel_api(
             RoleCode.SYSTEM_ADMINISTRATOR,
             RoleCode.DEPARTMENT_USER,
             RoleCode.PROCUREMENT,
+            RoleCode.FINANCE,
         ):
             role = Role(code=role_code.value, name=ROLE_NAMES[role_code])
             user = User(
@@ -1033,12 +1291,10 @@ def test_asset_register_and_separate_measured_consumption(fuel_api) -> None:
     assert vehicle_result.status_code == 201, vehicle_result.text
     assert vehicle_result.json()["rate_unit"] == "litres_per_100_km"
     assert Decimal(vehicle_result.json()["consumption_rate"]) == 8
-    assert (
-        client.post(
-            f"/api/v1/fuel/assets/{vehicle_id}/consumption", headers=stores, json=measurement
-        ).status_code
-        == 409
+    replay = client.post(
+        f"/api/v1/fuel/assets/{vehicle_id}/consumption", headers=stores, json=measurement
     )
+    assert replay.status_code == 201 and replay.json()["id"] == vehicle_result.json()["id"]
     boat_result = client.post(
         f"/api/v1/fuel/assets/{boat_id}/consumption",
         headers=stores,

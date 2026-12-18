@@ -84,8 +84,8 @@ unknown configuration snapshot.
 `/receipts` creates a draft with a supplier, delivery reference, fuel type,
 quantity and drum allocations. `POST /receipts/{id}/post` posts all allocations
 atomically. The database additionally checks completeness at transaction
-commit. Reposting is rejected; clients can use the unique
-`client_transaction_id` to detect duplicate creation.
+commit. Reposting is rejected; client transaction IDs support safe retries of
+receipt creation as described in [fuel-offline-sync.md](fuel-offline-sync.md).
 
 `/assets` registers vehicles and boats. Department users submit `/requests`
 for their own departments; an authorized reviewer decides them via

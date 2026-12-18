@@ -7,10 +7,12 @@ from uuid import UUID, uuid4
 
 from fastapi import HTTPException
 from fastapi.encoders import jsonable_encoder
-from sqlalchemy import func, or_, select
+from pydantic import BaseModel, ValidationError
+from sqlalchemy import Select, func, or_, select
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.orm import Session
 
+from app.db.model_base import IdentifiedEntity
 from app.modules.fuel.models import (
     FuelIssue,
     FuelIssueLine,
@@ -31,6 +33,7 @@ from app.modules.fuel.schemas import (
     FuelStorageUpdate,
 )
 from app.modules.identity.service import record_audit_event
+from app.modules.platform.models import AuditLog
 
 
 def _error(status: int, code: str, message: str) -> NoReturn:
@@ -68,6 +71,65 @@ def _commit(session: Session) -> None:
 
 def _flush(session: Session) -> None:
     _persist(session, commit=False)
+
+
+def _idempotent_result[T: IdentifiedEntity](
+    session: Session,
+    query: Select[tuple[T]] | None,
+    payload: BaseModel,
+    *,
+    actor_id: UUID,
+    action: str,
+    context: dict[str, object] | None = None,
+) -> T | None:
+    if query is None:
+        return None
+    item = session.scalar(query)
+    if item is None:
+        return None
+    audit = session.scalar(
+        select(AuditLog).where(
+            AuditLog.entity_id == item.id,
+            AuditLog.action == f"fuel.{action}",
+        )
+    )
+    data = audit.after_data if audit is not None else None
+    if audit is not None and audit.actor_id == actor_id and data is not None:
+        try:
+            original = type(payload).model_validate(
+                {name: data[name] for name in type(payload).model_fields if name in data}
+            )
+        except ValidationError:
+            original = None
+        if original == payload and all(
+            data.get(key) == value for key, value in (context or {}).items()
+        ):
+            return item
+    _error(409, "FUEL_IDEMPOTENCY_CONFLICT", "The client transaction ID is already in use.")
+
+
+def _persist_idempotent[T: IdentifiedEntity](
+    session: Session,
+    query: Select[tuple[T]] | None,
+    payload: BaseModel,
+    *,
+    actor_id: UUID,
+    action: str,
+    context: dict[str, object] | None = None,
+    flush: bool = False,
+) -> T | None:
+    try:
+        _persist(session, commit=not flush)
+    except HTTPException as exc:
+        if exc.status_code != 409:
+            raise
+        result = _idempotent_result(
+            session, query, payload, actor_id=actor_id, action=action, context=context
+        )
+        if result is None:
+            raise
+        return result
+    return None
 
 
 def _audit(
