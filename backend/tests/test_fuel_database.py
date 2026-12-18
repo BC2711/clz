@@ -42,6 +42,7 @@ from app.modules.fuel.schemas import (
     FuelMeterReadingCreate,
     FuelPumpAssignmentCreate,
     FuelReceiptCreate,
+    FuelReconciliationCreate,
     FuelReversalCreate,
     FuelStorageUnitCreate,
 )
@@ -52,6 +53,7 @@ from app.modules.fuel.workflow_service import (
     create_adjustment,
     create_issue,
     create_receipt,
+    create_reconciliation,
     create_reversal,
     decide_correction,
     decide_request,
@@ -556,6 +558,83 @@ def test_postgres_seed_and_verified_capacity(pg_engine) -> None:
                 text("UPDATE fuel_reconciliations SET measured_litres = 4 WHERE id = :id"),
                 {"id": reconciliation.id},
             )
+
+
+def test_postgres_reconciliation_prevents_stale_posting(pg_engine) -> None:
+    with Session(pg_engine, expire_on_commit=False) as session:
+        user, storage = _setup_storage(session)
+        reviewer = User(username=uuid.uuid4().hex, display_name="Reviewer", password_hash="unused")
+        session.add(reviewer)
+        session.flush()
+        _receipt(session, user, storage, "10")
+        session.commit()
+        count = create_reconciliation(
+            session,
+            FuelReconciliationCreate(
+                reference=uuid.uuid4().hex,
+                storage_unit_id=storage.id,
+                measured_litres=Decimal("9"),
+                counted_at=datetime.now(UTC),
+                expected_ledger_entries=1,
+                notes="Physical count difference",
+            ),
+            actor_id=user.id,
+            remote_address=None,
+        )
+        correction = create_adjustment(
+            session,
+            FuelAdjustmentCreate(
+                reference=uuid.uuid4().hex,
+                storage_unit_id=storage.id,
+                reconciliation_id=count.id,
+                litres_delta=Decimal("-1"),
+                reason="Count variance",
+            ),
+            actor_id=user.id,
+            remote_address=None,
+        )
+        with pytest.raises(DBAPIError, match="immutable"), session.begin_nested():
+            session.execute(
+                text("UPDATE fuel_reconciliations SET book_litres = 9 WHERE id = :id"),
+                {"id": count.id},
+            )
+        other = create_adjustment(
+            session,
+            FuelAdjustmentCreate(
+                reference=uuid.uuid4().hex,
+                storage_unit_id=storage.id,
+                litres_delta=Decimal("-2"),
+                reason="Separate confirmed loss",
+            ),
+            actor_id=user.id,
+            remote_address=None,
+        )
+        decide_correction(
+            session,
+            FuelAdjustment,
+            other.id,
+            FuelDecision(decision="approved"),
+            actor_id=reviewer.id,
+            remote_address=None,
+        )
+        with pytest.raises(HTTPException) as exc:
+            decide_correction(
+                session,
+                FuelAdjustment,
+                correction.id,
+                FuelDecision(decision="approved"),
+                actor_id=reviewer.id,
+                remote_address=None,
+            )
+        assert exc.value.detail["code"] == "FUEL_COUNT_STALE"
+        session.rollback()
+        assert session.get(FuelAdjustment, correction.id).status == "submitted"
+        movements = list(
+            session.scalars(
+                select(FuelStockMovement).where(FuelStockMovement.storage_unit_id == storage.id)
+            )
+        )
+        assert sum((movement.litres_delta for movement in movements), Decimal(0)) == 8
 
 
 def test_postgres_concurrent_withdrawals_cannot_overdraw(pg_engine) -> None:

@@ -125,7 +125,17 @@ def _balance(session: Session, storage_id: UUID) -> Decimal:
     ) or Decimal("0")
 
 
-def storage_response(unit: FuelStorageUnit, balance: Decimal) -> FuelStorageUnitResponse:
+def storage_response(
+    unit: FuelStorageUnit,
+    balance: Decimal,
+    ledger_entries_count: int,
+    type_threshold: Decimal | None,
+) -> FuelStorageUnitResponse:
+    threshold = (
+        unit.low_stock_threshold_litres
+        if unit.low_stock_threshold_litres is not None
+        else type_threshold
+    )
     return FuelStorageUnitResponse(
         id=unit.id,
         code=unit.code,
@@ -137,6 +147,9 @@ def storage_response(unit: FuelStorageUnit, balance: Decimal) -> FuelStorageUnit
         low_stock_threshold_litres=unit.low_stock_threshold_litres,
         is_active=unit.is_active,
         balance_litres=balance,
+        ledger_entries_count=ledger_entries_count,
+        effective_low_stock_threshold_litres=threshold,
+        is_low_stock=threshold is not None and balance <= threshold,
     )
 
 
@@ -145,23 +158,40 @@ def list_storage(session: Session, *, offset: int, limit: int) -> list[FuelStora
         select(
             FuelStockMovement.storage_unit_id,
             func.sum(FuelStockMovement.litres_delta).label("balance"),
+            func.count(FuelStockMovement.id).label("entries"),
         )
         .group_by(FuelStockMovement.storage_unit_id)
         .subquery()
     )
     rows = session.execute(
-        select(FuelStorageUnit, func.coalesce(totals.c.balance, 0))
+        select(
+            FuelStorageUnit,
+            func.coalesce(totals.c.balance, 0),
+            func.coalesce(totals.c.entries, 0),
+            FuelType.low_stock_threshold_litres,
+        )
+        .join(FuelType, FuelType.id == FuelStorageUnit.fuel_type_id)
         .outerjoin(totals, totals.c.storage_unit_id == FuelStorageUnit.id)
         .order_by(FuelStorageUnit.code, FuelStorageUnit.id)
         .offset(offset)
         .limit(limit)
     )
-    return [storage_response(unit, Decimal(balance)) for unit, balance in rows]
+    return [
+        storage_response(unit, Decimal(balance), entries, threshold)
+        for unit, balance, entries, threshold in rows
+    ]
 
 
 def get_storage(session: Session, storage_id: UUID) -> FuelStorageUnitResponse:
     unit = _storage(session, storage_id)
-    return storage_response(unit, _balance(session, unit.id))
+    balance, count = session.execute(
+        select(
+            func.coalesce(func.sum(FuelStockMovement.litres_delta), 0),
+            func.count(FuelStockMovement.id),
+        ).where(FuelStockMovement.storage_unit_id == unit.id)
+    ).one()
+    fuel_type = session.get_one(FuelType, unit.fuel_type_id)
+    return storage_response(unit, Decimal(balance), count, fuel_type.low_stock_threshold_litres)
 
 
 def register_storage(
@@ -198,7 +228,7 @@ def register_storage(
     )
     _commit(session)
     session.refresh(unit)
-    return storage_response(unit, Decimal("0"))
+    return storage_response(unit, Decimal("0"), 0, fuel_type.low_stock_threshold_litres)
 
 
 def update_storage(
@@ -252,7 +282,7 @@ def update_storage(
         },
     )
     _commit(session)
-    return storage_response(unit, balance)
+    return get_storage(session, unit.id)
 
 
 def register_pump(

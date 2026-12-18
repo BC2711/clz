@@ -31,11 +31,16 @@ class FuelType(AuditedEntity):
         UniqueConstraint("code", name="fuel_type_code"),
         CheckConstraint("length(trim(code)) > 0", name="code_nonempty"),
         CheckConstraint("length(trim(name)) > 0", name="name_nonempty"),
+        CheckConstraint(
+            "low_stock_threshold_litres IS NULL OR low_stock_threshold_litres >= 0",
+            name="threshold_nonnegative",
+        ),
     )
 
     code: Mapped[str] = mapped_column(String(50), nullable=False)
     name: Mapped[str] = mapped_column(String(100), nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="true")
+    low_stock_threshold_litres: Mapped[Decimal | None] = mapped_column(Numeric(20, 6))
 
 
 class FuelStorageUnit(AuditedEntity):
@@ -399,6 +404,10 @@ class FuelReconciliation(AuditedEntity):
         UniqueConstraint("id", "storage_unit_id", name="fuel_reconciliation_id_storage"),
         CheckConstraint("measured_litres >= 0", name="measured_nonnegative"),
         CheckConstraint("book_litres >= 0", name="book_nonnegative"),
+        CheckConstraint(
+            "ledger_entries_count IS NULL OR ledger_entries_count >= 0",
+            name="ledger_entries_nonnegative",
+        ),
     )
 
     reference: Mapped[str] = mapped_column(String(100), nullable=False)
@@ -407,6 +416,7 @@ class FuelReconciliation(AuditedEntity):
     )
     measured_litres: Mapped[Decimal] = mapped_column(Numeric(20, 6), nullable=False)
     book_litres: Mapped[Decimal] = mapped_column(Numeric(20, 6), nullable=False)
+    ledger_entries_count: Mapped[int | None] = mapped_column()
     counted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     counted_by_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("users.id", ondelete="RESTRICT"), nullable=False, index=True
@@ -424,6 +434,13 @@ class FuelAdjustment(AuditedEntity):
             ondelete="RESTRICT",
         ),
         UniqueConstraint("reference", name="fuel_adjustment_reference"),
+        Index(
+            "uq_fuel_adjustment_active_reconciliation",
+            "reconciliation_id",
+            unique=True,
+            postgresql_where=text("reconciliation_id IS NOT NULL AND status != 'rejected'"),
+            sqlite_where=text("reconciliation_id IS NOT NULL AND status != 'rejected'"),
+        ),
         CheckConstraint("litres_delta != 0", name="delta_nonzero"),
         CheckConstraint(
             "adjustment_type IN ('opening', 'adjustment', 'loss', 'spillage')",

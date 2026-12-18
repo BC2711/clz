@@ -220,6 +220,25 @@ class FuelReconciliationCreate(FuelSchema):
     measured_litres: Litres
     counted_at: AwareDatetime
     notes: str | None = None
+    expected_ledger_entries: Annotated[int, Field(ge=0)]
+
+
+class FuelReconciliationResponse(FuelSchema):
+    id: UUID
+    reference: str
+    storage_unit_id: UUID
+    measured_litres: Decimal
+    book_litres: Decimal
+    variance_litres: Decimal
+    ledger_entries_count: int | None
+    counted_at: datetime
+    counted_by_id: UUID
+    notes: str | None
+    submitted_for_investigation: bool
+
+
+class FuelTypeThresholdUpdate(FuelSchema):
+    low_stock_threshold_litres: Litres | None
 
 
 class FuelAdjustmentCreate(FuelSchema):
@@ -270,6 +289,7 @@ class FuelStockMovementResponse(FuelSchema):
 class FuelTypeResponse(FuelTypeCreate):
     id: UUID
     is_active: bool
+    low_stock_threshold_litres: Decimal | None
 
 
 class FuelStorageUnitResponse(FuelSchema):
@@ -283,6 +303,9 @@ class FuelStorageUnitResponse(FuelSchema):
     low_stock_threshold_litres: Decimal | None
     is_active: bool
     balance_litres: Decimal
+    ledger_entries_count: int
+    effective_low_stock_threshold_litres: Decimal | None
+    is_low_stock: bool
 
 
 class FuelPumpResponse(FuelPumpCreate):
@@ -471,12 +494,6 @@ class FuelAssignmentCreate(FuelSchema):
 
 class FuelAssignmentClose(FuelSchema):
     ends_at: AwareDatetime
-
-
-class FuelReconciliationResponse(FuelReconciliationCreate):
-    id: UUID
-    book_litres: Decimal
-    counted_by_id: UUID
 
 
 class FuelAdjustmentResponse(FuelAdjustmentCreate):

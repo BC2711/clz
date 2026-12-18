@@ -138,6 +138,36 @@ Approval posts the correction and ledger entry together. Openings must be the
 first movement for a drum. Movement history exposes source references, type,
 actor and before/after balances.
 
+For a physical count, first retrieve the drum's `balance_litres` and
+`ledger_entries_count`. Physically count the drum after obtaining that snapshot,
+then `POST /reconciliations` with the measured litres, count time, and
+`expected_ledger_entries` from the snapshot. The service locks the drum and
+rejects the submission if any ledger movement occurred since that snapshot.
+The immutable submission records the system balance, counter, time and
+`variance_litres` (physical minus system). A nonzero variance requires notes
+and is submitted for investigation; submitting it does not change stock.
+List or inspect counts with `GET /reconciliations` and
+`GET /reconciliations/{id}`. The system cannot independently verify when the
+physical count occurred or prevent unrecorded physical movements.
+
+After investigation, submit a linked `/adjustments` document with the
+reconciliation ID, a reason and the exact nonzero variance. Use `loss` or
+`spillage` for those negative variances and `adjustment` for meter or other
+count differences and corrections. Only one non-rejected adjustment may be
+linked to a count. A separate authorized approver must approve it; before
+posting, the service again rejects it if any ledger movement has occurred
+since the count. Reject a stale adjustment and record a new count. Posted
+adjustments are corrected through the existing approved reversal workflow.
+Historical counts without a ledger snapshot cannot support linked adjustments,
+including approval of previously submitted ones; record a fresh count instead.
+
+`PATCH /types/{id}/threshold` configures or clears a per-drum default for a
+fuel type. A drum's `low_stock_threshold_litres` overrides that default; clear
+the drum value to inherit it. Drum responses expose the effective threshold
+and `is_low_stock`, which is true when the balance is at or below it. A null
+effective threshold disables the indicator. These are per-drum indicators,
+not aggregate fuel-type stock alerts.
+
 The application posts source documents and movements in one transaction.
 Unlike receipts, the database does not independently check completeness of
 all other posted documents. Linked Stores receipts require an explicit
@@ -152,6 +182,10 @@ new ledger data exists.
 The submission-time migration refuses downgrade when submission times exist.
 The asset migration refuses downgrade while new identifiers or consumption
 measurements exist.
+The reconciliation migration refuses downgrade if count snapshots or type
+thresholds exist. It also requires existing data to have at most one
+non-rejected adjustment per reconciliation; review any conflicts before
+upgrading.
 
 The migration refuses to downgrade while fuel records exist. Back up and plan
 any data removal separately; downgrading an empty fuel schema removes its

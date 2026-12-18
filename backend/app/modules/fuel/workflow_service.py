@@ -34,6 +34,8 @@ from app.modules.fuel.schemas import (
     FuelReceiptCreate,
     FuelReceiptLineResponse,
     FuelReceiptResponse,
+    FuelReconciliationCreate,
+    FuelReconciliationResponse,
     FuelRequestCreate,
     FuelReversalCreate,
 )
@@ -536,6 +538,9 @@ def create_adjustment(
             _error(
                 422, "INVALID_RECONCILIATION", "Reconciliation must belong to the selected drum."
             )
+        _validate_reconciliation_adjustment(
+            session, reconciliation, payload.litres_delta, payload.adjustment_type
+        )
     adjustment = FuelAdjustment(
         id=uuid4(),
         **payload.model_dump(),
@@ -555,6 +560,90 @@ def create_adjustment(
     )
     _commit(session)
     return adjustment
+
+
+def _validate_reconciliation_adjustment(
+    session: Session, reconciliation: FuelReconciliation, delta: Decimal, adjustment_type: str
+) -> None:
+    if (
+        reconciliation.ledger_entries_count is None
+        or delta != reconciliation.measured_litres - reconciliation.book_litres
+        or adjustment_type == "opening"
+    ):
+        _error(422, "INVALID_RECONCILIATION", "Adjustment must match a recorded count variance.")
+    count = session.scalar(
+        select(func.count(FuelStockMovement.id)).where(
+            FuelStockMovement.storage_unit_id == reconciliation.storage_unit_id
+        )
+    )
+    if count != reconciliation.ledger_entries_count:
+        _error(
+            409, "FUEL_COUNT_STALE", "Fuel movements changed since the count; record a new count."
+        )
+
+
+def reconciliation_response(reconciliation: FuelReconciliation) -> FuelReconciliationResponse:
+    variance = reconciliation.measured_litres - reconciliation.book_litres
+    return FuelReconciliationResponse(
+        id=reconciliation.id,
+        reference=reconciliation.reference,
+        storage_unit_id=reconciliation.storage_unit_id,
+        measured_litres=reconciliation.measured_litres,
+        book_litres=reconciliation.book_litres,
+        variance_litres=variance,
+        ledger_entries_count=reconciliation.ledger_entries_count,
+        counted_at=reconciliation.counted_at,
+        counted_by_id=reconciliation.counted_by_id,
+        notes=reconciliation.notes,
+        submitted_for_investigation=variance != 0,
+    )
+
+
+def create_reconciliation(
+    session: Session,
+    payload: FuelReconciliationCreate,
+    *,
+    actor_id: UUID,
+    remote_address: str | None,
+) -> FuelReconciliationResponse:
+    _lock_storage_units(session, {payload.storage_unit_id})
+    balance, count = session.execute(
+        select(
+            func.coalesce(func.sum(FuelStockMovement.litres_delta), 0),
+            func.count(FuelStockMovement.id),
+        ).where(FuelStockMovement.storage_unit_id == payload.storage_unit_id)
+    ).one()
+    if count != payload.expected_ledger_entries:
+        _error(409, "FUEL_COUNT_STALE", "Fuel movements changed; obtain a new balance and recount.")
+    if payload.counted_at > datetime.now(UTC):
+        _error(422, "INVALID_FUEL_COUNT", "Count time cannot be in the future.")
+    if payload.measured_litres != balance and not (payload.notes or "").strip():
+        _error(422, "FUEL_VARIANCE_REASON_REQUIRED", "Explain the discrepancy for investigation.")
+    reconciliation = FuelReconciliation(
+        id=uuid4(),
+        reference=payload.reference,
+        storage_unit_id=payload.storage_unit_id,
+        measured_litres=payload.measured_litres,
+        book_litres=balance,
+        ledger_entries_count=count,
+        counted_at=payload.counted_at,
+        counted_by_id=actor_id,
+        notes=payload.notes,
+        created_by_id=actor_id,
+        updated_by_id=actor_id,
+    )
+    session.add(reconciliation)
+    _audit(
+        session,
+        action="reconciliation_submitted",
+        entity_type="fuel_reconciliation",
+        entity_id=reconciliation.id,
+        actor_id=actor_id,
+        remote_address=remote_address,
+        after={**payload.model_dump(mode="json"), "book_litres": str(balance)},
+    )
+    _commit(session)
+    return reconciliation_response(reconciliation)
 
 
 def create_reversal(
@@ -611,6 +700,13 @@ def decide_correction(
         if isinstance(correction, FuelAdjustment):
             units = _lock_storage_units(session, {correction.storage_unit_id})
             unit = units[correction.storage_unit_id]
+            if correction.reconciliation_id is not None:
+                reconciliation = session.get(FuelReconciliation, correction.reconciliation_id)
+                if reconciliation is None:
+                    _error(422, "INVALID_RECONCILIATION", "Reconciliation was not found.")
+                _validate_reconciliation_adjustment(
+                    session, reconciliation, correction.litres_delta, correction.adjustment_type
+                )
             if (
                 correction.adjustment_type == "opening"
                 and session.scalar(

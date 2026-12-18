@@ -24,6 +24,7 @@ from app.modules.fuel.models import (
     FuelPump,
     FuelPumpAssignment,
     FuelReceipt,
+    FuelReconciliation,
     FuelRequest,
     FuelReversal,
     FuelStockMovement,
@@ -56,6 +57,8 @@ from app.modules.fuel.schemas import (
     FuelPumpUpdate,
     FuelReceiptCreate,
     FuelReceiptResponse,
+    FuelReconciliationCreate,
+    FuelReconciliationResponse,
     FuelRequestCreate,
     FuelRequestResponse,
     FuelReversalCreate,
@@ -65,8 +68,11 @@ from app.modules.fuel.schemas import (
     FuelStorageUnitResponse,
     FuelStorageUpdate,
     FuelTypeResponse,
+    FuelTypeThresholdUpdate,
 )
 from app.modules.fuel.service import (
+    _audit,
+    _commit,
     _error,
     assign_pump,
     close_assignment,
@@ -85,6 +91,7 @@ from app.modules.fuel.workflow_service import (
     create_adjustment,
     create_issue,
     create_receipt,
+    create_reconciliation,
     create_request,
     create_reversal,
     decide_correction,
@@ -93,6 +100,7 @@ from app.modules.fuel.workflow_service import (
     post_issue,
     post_receipt,
     receipt_response,
+    reconciliation_response,
 )
 from app.modules.identity.dependencies import (
     AuthenticatedUser,
@@ -134,6 +142,36 @@ def fuel_types(
     ],
 ) -> list[FuelType]:
     return list(session.scalars(select(FuelType).order_by(FuelType.code)))
+
+
+@router.patch("/types/{fuel_type_id}/threshold", response_model=FuelTypeResponse)
+def update_fuel_type_threshold(
+    fuel_type_id: UUID,
+    payload: FuelTypeThresholdUpdate,
+    request: Request,
+    session: DatabaseSession,
+    actor: FuelManager,
+) -> FuelType:
+    fuel_type = session.scalar(
+        select(FuelType).where(FuelType.id == fuel_type_id).with_for_update()
+    )
+    if fuel_type is None:
+        _error(404, "FUEL_TYPE_NOT_FOUND", "Fuel type was not found.")
+    before = fuel_type.low_stock_threshold_litres
+    fuel_type.low_stock_threshold_litres = payload.low_stock_threshold_litres
+    fuel_type.updated_by_id = actor.id
+    _audit(
+        session,
+        action="type_threshold_updated",
+        entity_type="fuel_type",
+        entity_id=fuel_type.id,
+        actor_id=actor.id,
+        remote_address=_remote_address(request),
+        before={"low_stock_threshold_litres": before},
+        after=payload.model_dump(mode="json"),
+    )
+    _commit(session)
+    return fuel_type
 
 
 @router.get("/storage-units", response_model=list[FuelStorageUnitResponse])
@@ -527,6 +565,56 @@ def cancel_fuel_issue(
         actor_id=actor.id,
         remote_address=_remote_address(request),
     )
+
+
+@router.post(
+    "/reconciliations",
+    response_model=FuelReconciliationResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+def submit_reconciliation(
+    payload: FuelReconciliationCreate,
+    request: Request,
+    session: DatabaseSession,
+    actor: FuelManager,
+) -> FuelReconciliationResponse:
+    return create_reconciliation(
+        session, payload, actor_id=actor.id, remote_address=_remote_address(request)
+    )
+
+
+@router.get("/reconciliations", response_model=list[FuelReconciliationResponse])
+def fuel_reconciliations(
+    session: DatabaseSession,
+    actor: Annotated[
+        AuthenticatedUser,
+        Depends(require_any_permission("fuel:read", "fuel:manage", "fuel:approve_corrections")),
+    ],
+    offset: Offset = 0,
+    limit: Limit = 100,
+) -> list[FuelReconciliationResponse]:
+    records = session.scalars(
+        select(FuelReconciliation)
+        .order_by(FuelReconciliation.counted_at.desc(), FuelReconciliation.id.desc())
+        .offset(offset)
+        .limit(limit)
+    )
+    return [reconciliation_response(record) for record in records]
+
+
+@router.get("/reconciliations/{reconciliation_id}", response_model=FuelReconciliationResponse)
+def fuel_reconciliation(
+    reconciliation_id: UUID,
+    session: DatabaseSession,
+    actor: Annotated[
+        AuthenticatedUser,
+        Depends(require_any_permission("fuel:read", "fuel:manage", "fuel:approve_corrections")),
+    ],
+) -> FuelReconciliationResponse:
+    record = session.get(FuelReconciliation, reconciliation_id)
+    if record is None:
+        _error(404, "FUEL_RECONCILIATION_NOT_FOUND", "Fuel reconciliation was not found.")
+    return reconciliation_response(record)
 
 
 @router.post(

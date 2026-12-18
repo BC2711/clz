@@ -41,6 +41,228 @@ from app.modules.procurement.models import Supplier
 PASSWORD = "Fuel-Test-Passphrase-123"
 
 
+def test_reconciliation_approval_and_low_stock_thresholds(fuel_api) -> None:
+    client, engine, ids = fuel_api
+    stores = _headers(client)
+    admin = _headers(client, RoleCode.SYSTEM_ADMINISTRATOR)
+    denied = _headers(client, RoleCode.DEPARTMENT_USER)
+    drum = _storage(client, stores, ids["diesel"], "COUNT-1")
+    threshold_url = f"/api/v1/fuel/types/{ids['diesel']}/threshold"
+    assert (
+        client.patch(
+            threshold_url, headers=denied, json={"low_stock_threshold_litres": "4"}
+        ).status_code
+        == 403
+    )
+    assert (
+        client.patch(
+            threshold_url, headers=stores, json={"low_stock_threshold_litres": "4"}
+        ).status_code
+        == 200
+    )
+    assert client.get(f"/api/v1/fuel/storage-units/{drum['id']}", headers=stores).json()[
+        "is_low_stock"
+    ]
+    opening = client.post(
+        "/api/v1/fuel/adjustments",
+        headers=stores,
+        json={
+            "reference": "COUNT-OPEN",
+            "storage_unit_id": drum["id"],
+            "adjustment_type": "opening",
+            "litres_delta": "10",
+            "reason": "Initial count",
+        },
+    ).json()
+    assert (
+        client.post(
+            f"/api/v1/fuel/adjustments/{opening['id']}/decision",
+            headers=admin,
+            json={"decision": "approved"},
+        ).status_code
+        == 200
+    )
+    snapshot = client.get(f"/api/v1/fuel/storage-units/{drum['id']}", headers=stores).json()
+    assert snapshot["ledger_entries_count"] == 1
+    assert not snapshot["is_low_stock"]
+    assert client.patch(
+        f"/api/v1/fuel/storage-units/{drum['id']}",
+        headers=stores,
+        json={"low_stock_threshold_litres": "11"},
+    ).json()["is_low_stock"]
+    count = {
+        "reference": "COUNT-1",
+        "storage_unit_id": drum["id"],
+        "measured_litres": "7",
+        "counted_at": datetime.now(UTC).isoformat(),
+        "expected_ledger_entries": snapshot["ledger_entries_count"],
+    }
+    assert (
+        client.post("/api/v1/fuel/reconciliations", headers=stores, json=count).status_code == 422
+    )
+    count["notes"] = "Suspected spillage, investigate"
+    result = client.post("/api/v1/fuel/reconciliations", headers=stores, json=count)
+    assert result.status_code == 201, result.text
+    reconciliation = result.json()
+    assert Decimal(reconciliation["book_litres"]) == 10
+    assert Decimal(reconciliation["variance_litres"]) == -3
+    assert reconciliation["submitted_for_investigation"] is True
+    assert (
+        Decimal(
+            client.get(f"/api/v1/fuel/storage-units/{drum['id']}", headers=stores).json()[
+                "balance_litres"
+            ]
+        )
+        == 10
+    )
+    assert (
+        client.get(
+            f"/api/v1/fuel/reconciliations/{reconciliation['id']}", headers=denied
+        ).status_code
+        == 403
+    )
+    assert (
+        client.get("/api/v1/fuel/reconciliations", headers=admin).json()[0]["id"]
+        == reconciliation["id"]
+    )
+    correction = {
+        "reference": "COUNT-ADJUST",
+        "storage_unit_id": drum["id"],
+        "reconciliation_id": reconciliation["id"],
+        "adjustment_type": "spillage",
+        "litres_delta": "-2",
+        "reason": "Investigation confirmed spillage",
+    }
+    assert (
+        client.post("/api/v1/fuel/adjustments", headers=stores, json=correction).status_code == 422
+    )
+    correction["litres_delta"] = "-3"
+    created = client.post("/api/v1/fuel/adjustments", headers=stores, json=correction)
+    assert created.status_code == 201, created.text
+    correction["reference"] = "COUNT-DUPLICATE"
+    assert (
+        client.post("/api/v1/fuel/adjustments", headers=stores, json=correction).status_code == 409
+    )
+    decision = f"/api/v1/fuel/adjustments/{created.json()['id']}/decision"
+    assert client.post(decision, headers=stores, json={"decision": "approved"}).status_code == 403
+    assert client.post(decision, headers=admin, json={"decision": "approved"}).status_code == 200
+    movements = client.get(
+        f"/api/v1/fuel/storage-units/{drum['id']}/movements", headers=stores
+    ).json()
+    movement = next(item for item in movements if item["movement_type"] == "spillage")
+    assert movement["movement_type"] == "spillage"
+    assert Decimal(movement["previous_balance"]) == 10
+    assert Decimal(movement["new_balance"]) == 7
+    assert client.post(decision, headers=admin, json={"decision": "approved"}).status_code == 409
+    reversal = client.post(
+        "/api/v1/fuel/reversals",
+        headers=stores,
+        json={"original_movement_id": movement["id"], "reason": "Recount required"},
+    )
+    assert reversal.status_code == 201
+    assert (
+        client.post(
+            f"/api/v1/fuel/reversals/{reversal.json()['id']}/decision",
+            headers=admin,
+            json={"decision": "approved"},
+        ).status_code
+        == 200
+    )
+    assert (
+        Decimal(
+            client.get(f"/api/v1/fuel/storage-units/{drum['id']}", headers=stores).json()[
+                "balance_litres"
+            ]
+        )
+        == 10
+    )
+    assert (
+        client.patch(
+            f"/api/v1/fuel/storage-units/{drum['id']}",
+            headers=stores,
+            json={"low_stock_threshold_litres": None},
+        ).json()["effective_low_stock_threshold_litres"]
+        == "4.000000"
+    )
+    with Session(engine) as session:
+        actions = set(
+            session.scalars(
+                select(AuditLog.action).where(
+                    AuditLog.action.in_(
+                        ["fuel.reconciliation_submitted", "fuel.type_threshold_updated"]
+                    )
+                )
+            )
+        )
+        assert actions == {"fuel.reconciliation_submitted", "fuel.type_threshold_updated"}
+
+
+def test_reconciliation_rejects_stale_counts_and_adjustments(fuel_api) -> None:
+    client, _, ids = fuel_api
+    stores = _headers(client)
+    admin = _headers(client, RoleCode.SYSTEM_ADMINISTRATOR)
+    drum = _storage(client, stores, ids["diesel"], "STALE-1")
+    count = {
+        "reference": "STALE-COUNT",
+        "storage_unit_id": drum["id"],
+        "measured_litres": "2",
+        "counted_at": datetime.now(UTC).isoformat(),
+        "expected_ledger_entries": 0,
+        "notes": "Count discrepancy",
+    }
+    count_id = client.post("/api/v1/fuel/reconciliations", headers=stores, json=count).json()["id"]
+    correction = client.post(
+        "/api/v1/fuel/adjustments",
+        headers=stores,
+        json={
+            "reference": "STALE-ADJUST",
+            "storage_unit_id": drum["id"],
+            "reconciliation_id": count_id,
+            "litres_delta": "2",
+            "reason": "Physical count difference",
+        },
+    )
+    assert correction.status_code == 201, correction.text
+    opening = client.post(
+        "/api/v1/fuel/adjustments",
+        headers=stores,
+        json={
+            "reference": "STALE-OPEN",
+            "storage_unit_id": drum["id"],
+            "adjustment_type": "opening",
+            "litres_delta": "1",
+            "reason": "Opening stock",
+        },
+    ).json()
+    assert (
+        client.post(
+            f"/api/v1/fuel/adjustments/{opening['id']}/decision",
+            headers=admin,
+            json={"decision": "approved"},
+        ).status_code
+        == 200
+    )
+    decision = client.post(
+        f"/api/v1/fuel/adjustments/{correction.json()['id']}/decision",
+        headers=admin,
+        json={"decision": "approved"},
+    )
+    assert decision.status_code == 409
+    assert decision.json()["error"]["code"] == "FUEL_COUNT_STALE"
+    count["reference"] = "STALE-COUNT-2"
+    assert (
+        client.post("/api/v1/fuel/reconciliations", headers=stores, json=count).status_code == 409
+    )
+    assert (
+        Decimal(
+            client.get(f"/api/v1/fuel/storage-units/{drum['id']}", headers=stores).json()[
+                "balance_litres"
+            ]
+        )
+        == 1
+    )
+
+
 @pytest.fixture
 def fuel_api(
     monkeypatch: pytest.MonkeyPatch,
