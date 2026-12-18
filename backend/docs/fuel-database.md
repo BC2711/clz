@@ -87,7 +87,15 @@ commit. Reposting is rejected; clients can use the unique
 
 `/assets` registers vehicles and boats. Department users submit `/requests`
 for their own departments; an authorized reviewer decides them via
-`/requests/{id}/decision`. Stores can create `/issues`, add `/issues/{id}/lines`,
+`/requests/{id}/decision`. Requesters can list and view their own requests;
+reviewers and Stores can list requests and filter by `status`, including
+`approved`. Submission and decision trigger the existing notification and
+audit mechanisms. New submissions include `submitted_at`; older records
+without a reliably recorded submission time retain a null value. Procurement
+approval does not change stock. No approval-limit policy currently exists in
+CLZ, so no additional fuel-specific limit is imposed.
+
+Stores can create `/issues`, add `/issues/{id}/lines`,
 record matching pump readings where needed, and post `/issues/{id}/post`.
 Posted issues cannot exceed the remaining approved quantity. Manual
 measurement requires a reason.
@@ -110,6 +118,7 @@ receipts already exist: historical snapshots must first be reconstructed and
 verified, not guessed. Existing draft receipts without delivery details cannot
 be posted by the new workflow. The migration also refuses to downgrade while
 new ledger data exists.
+The submission-time migration refuses downgrade when submission times exist.
 
 The migration refuses to downgrade while fuel records exist. Back up and plan
 any data removal separately; downgrading an empty fuel schema removes its

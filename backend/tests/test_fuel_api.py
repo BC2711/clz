@@ -35,7 +35,7 @@ from app.modules.identity.models import (
 )
 from app.modules.identity.policies import ROLE_NAMES, ROLE_PERMISSIONS, PermissionCode, RoleCode
 from app.modules.identity.security import hash_password
-from app.modules.platform.models import AuditLog
+from app.modules.platform.models import AuditLog, Notification
 from app.modules.procurement.models import Supplier
 
 PASSWORD = "Fuel-Test-Passphrase-123"
@@ -72,7 +72,12 @@ def fuel_api(
         permissions = {code: Permission(code=code.value) for code in PermissionCode}
         session.add_all(permissions.values())
         session.flush()
-        for role_code in (RoleCode.STORES, RoleCode.SYSTEM_ADMINISTRATOR, RoleCode.DEPARTMENT_USER):
+        for role_code in (
+            RoleCode.STORES,
+            RoleCode.SYSTEM_ADMINISTRATOR,
+            RoleCode.DEPARTMENT_USER,
+            RoleCode.PROCUREMENT,
+        ):
             role = Role(code=role_code.value, name=ROLE_NAMES[role_code])
             user = User(
                 username=role_code.value,
@@ -417,6 +422,182 @@ def test_request_approval_and_issue_enforce_remaining_quantity(fuel_api) -> None
         == 200
     )
     assert client.post(f"/api/v1/fuel/issues/{issue_id}/post", headers=stores).status_code == 200
+
+
+def test_fuel_request_review_authorization_history_and_notifications(fuel_api) -> None:
+    client, engine, ids = fuel_api
+    stores = _headers(client)
+    requester = _headers(client, RoleCode.DEPARTMENT_USER)
+    procurement = _headers(client, RoleCode.PROCUREMENT)
+    asset = client.post(
+        "/api/v1/fuel/assets",
+        headers=stores,
+        json={
+            "code": "BOAT-1",
+            "name": "Boat",
+            "asset_type": "boat",
+            "department_id": str(ids["department"]),
+        },
+    )
+    assert asset.status_code == 201, asset.text
+    payload = {
+        "reference": "REQ-REVIEW",
+        "department_id": str(ids["department"]),
+        "asset_id": asset.json()["id"],
+        "fuel_type_id": str(ids["diesel"]),
+        "litres_requested": "12.5",
+        "destination": "Depot",
+        "purpose": "Patrol",
+        "required_date": datetime.now(UTC).date().isoformat(),
+    }
+    assert client.post("/api/v1/fuel/requests", json=payload).status_code == 401
+    assert client.post("/api/v1/fuel/requests", headers=stores, json=payload).status_code == 403
+    assert (
+        client.post(
+            "/api/v1/fuel/requests",
+            headers=requester,
+            json={**payload, "department_id": str(uuid4())},
+        ).status_code
+        == 403
+    )
+    submitted = client.post("/api/v1/fuel/requests", headers=requester, json=payload)
+    assert submitted.status_code == 201, submitted.text
+    body = submitted.json()
+    request_id = body["id"]
+    assert body["status"] == "submitted"
+    assert datetime.fromisoformat(body["submitted_at"]).tzinfo is not None
+    assert body["requested_by_id"] == str(ids["department_user"])
+    assert client.get(f"/api/v1/fuel/requests/{request_id}", headers=requester).status_code == 200
+    assert (
+        len(client.get("/api/v1/fuel/requests?status=submitted", headers=procurement).json()) == 1
+    )
+    assert client.get("/api/v1/fuel/requests?status=approved", headers=stores).json() == []
+    with Session(engine) as session:
+        role = session.scalar(select(Role).where(Role.code == RoleCode.DEPARTMENT_USER.value))
+        assert role is not None
+        other = User(username="other", display_name="Other", password_hash=hash_password(PASSWORD))
+        session.add(other)
+        session.flush()
+        session.add(UserRole(user_id=other.id, role_id=role.id))
+        session.commit()
+    token = client.post(
+        "/api/v1/auth/login", json={"username": "other", "password": PASSWORD}
+    ).json()["access_token"]
+    other_headers = {"Authorization": f"Bearer {token}"}
+    assert client.get("/api/v1/fuel/requests", headers=other_headers).json() == []
+    assert (
+        client.get(f"/api/v1/fuel/requests/{request_id}", headers=other_headers).status_code == 404
+    )
+    assert (
+        client.post(
+            f"/api/v1/fuel/requests/{request_id}/decision",
+            headers=stores,
+            json={"decision": "approved"},
+        ).status_code
+        == 403
+    )
+
+    with Session(engine) as session:
+        role = session.scalar(select(Role).where(Role.code == RoleCode.PROCUREMENT.value))
+        assert role is not None
+        session.add(UserRole(user_id=ids["department_user"], role_id=role.id))
+        session.commit()
+    assert (
+        client.post(
+            f"/api/v1/fuel/requests/{request_id}/decision",
+            headers=requester,
+            json={"decision": "approved"},
+        ).status_code
+        == 403
+    )
+    decision = client.post(
+        f"/api/v1/fuel/requests/{request_id}/decision",
+        headers=procurement,
+        json={"decision": "approved", "comments": "Approved for patrol"},
+    )
+    assert decision.status_code == 200, decision.text
+    assert decision.json()["decided_by_id"] == str(ids["procurement"])
+    assert decision.json()["decided_at"]
+    assert (
+        client.post(
+            f"/api/v1/fuel/requests/{request_id}/decision",
+            headers=procurement,
+            json={"decision": "approved"},
+        ).status_code
+        == 409
+    )
+    assert len(client.get("/api/v1/fuel/requests?status=approved", headers=stores).json()) == 1
+    with Session(engine) as session:
+        events = list(
+            session.scalars(
+                select(AuditLog).where(
+                    AuditLog.entity_type == "fuel_request", AuditLog.entity_id == UUID(request_id)
+                )
+            )
+        )
+        reviewed = [event for event in events if event.action == "fuel.request_reviewed"]
+        assert len(reviewed) == 1
+        assert reviewed[0].actor_id == ids["procurement"]
+        assert reviewed[0].before_data == {"status": "submitted"}
+        assert reviewed[0].after_data["decision"] == "approved"
+        assert session.scalar(select(FuelStockMovement.id)) is None
+        notifications = list(
+            session.scalars(
+                select(Notification).where(
+                    Notification.notification_type.in_(
+                        ["fuel_request.pending_approval", "fuel_request.approved"]
+                    )
+                )
+            )
+        )
+        assert any(n.user_id == ids["procurement"] and n.read_at for n in notifications)
+        assert any(
+            n.user_id == ids["department_user"] and n.notification_type == "fuel_request.approved"
+            for n in notifications
+        )
+
+    rejected = client.post(
+        "/api/v1/fuel/requests",
+        headers=requester,
+        json={**payload, "reference": "REQ-REJECT"},
+    )
+    assert rejected.status_code == 201, rejected.text
+    rejected_id = rejected.json()["id"]
+    assert (
+        client.post(
+            f"/api/v1/fuel/requests/{rejected_id}/decision",
+            headers=procurement,
+            json={"decision": "rejected"},
+        ).status_code
+        == 422
+    )
+    assert (
+        client.post(
+            f"/api/v1/fuel/requests/{rejected_id}/decision",
+            headers=procurement,
+            json={"decision": "rejected", "comments": "Not required"},
+        ).status_code
+        == 200
+    )
+    assert (
+        client.post(
+            "/api/v1/fuel/issues",
+            headers=stores,
+            json={"reference": "INVALID-ISSUE", "request_id": rejected_id},
+        ).status_code
+        == 422
+    )
+    with Session(engine) as session:
+        rejected_event = session.scalar(
+            select(AuditLog).where(
+                AuditLog.entity_id == UUID(rejected_id),
+                AuditLog.action == "fuel.request_reviewed",
+            )
+        )
+        assert rejected_event is not None
+        assert rejected_event.after_data["decision"] == "rejected"
+        assert rejected_event.after_data["comments"] == "Not required"
+        assert session.scalar(select(FuelStockMovement.id)) is None
 
 
 def test_assignment_history_prevents_overlap_mixing_and_inactive_use(fuel_api) -> None:

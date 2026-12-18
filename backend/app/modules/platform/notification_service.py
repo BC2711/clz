@@ -6,6 +6,7 @@ from uuid import UUID
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
+from app.modules.fuel.models import FuelRequest
 from app.modules.identity.models import (
     Permission,
     Role,
@@ -119,6 +120,51 @@ def notify_for_audit_event(
     entity_id: UUID,
     after_data: dict[str, object] | None,
 ) -> None:
+    if entity_type == "fuel_request" and action == "fuel.request_submitted":
+        fuel_request = session.get(FuelRequest, entity_id)
+        if fuel_request is not None:
+            _notify_permissions(
+                session,
+                permission_codes={"fuel:review_requests"},
+                title="Fuel request awaiting Procurement",
+                message=f"Fuel request {fuel_request.reference} is awaiting review.",
+                notification_type="fuel_request.pending_approval",
+                dedupe_key=f"fuel-request-pending:{fuel_request.id}",
+                payload={
+                    "fuel_request_id": str(fuel_request.id),
+                    "reference": fuel_request.reference,
+                },
+            )
+        return
+
+    if entity_type == "fuel_request" and action == "fuel.request_reviewed":
+        fuel_request = session.get(FuelRequest, entity_id)
+        if fuel_request is None:
+            return
+        decision = (after_data or {}).get("decision")
+        if decision not in ("approved", "rejected"):
+            raise ValueError("Fuel request review requires an approved or rejected decision.")
+        _mark_unread_notifications_read(
+            session,
+            notification_type="fuel_request.pending_approval",
+            payload_key="fuel_request_id",
+            reference_id=fuel_request.id,
+        )
+        create_notification(
+            session,
+            user_id=fuel_request.requested_by_id,
+            title=f"Fuel request {decision}",
+            message=f"Fuel request {fuel_request.reference} was {decision}.",
+            notification_type=f"fuel_request.{decision}",
+            dedupe_key=f"fuel-request-decision:{fuel_request.id}:{decision}",
+            payload={
+                "fuel_request_id": str(fuel_request.id),
+                "reference": fuel_request.reference,
+                "comments": (after_data or {}).get("comments"),
+            },
+        )
+        return
+
     if entity_type == "requisition" and action == "requisitions.submitted":
         requisition = session.get(Requisition, entity_id)
         if requisition is not None:

@@ -223,6 +223,7 @@ class FuelRequest(AuditedEntity):
     destination: Mapped[str] = mapped_column(String(250), nullable=False)
     purpose: Mapped[str] = mapped_column(Text, nullable=False)
     required_date: Mapped[date] = mapped_column(Date, nullable=False)
+    submitted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     status: Mapped[str] = mapped_column(String(20), nullable=False, server_default="draft")
     decided_by_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("users.id", ondelete="RESTRICT"), index=True

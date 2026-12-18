@@ -48,10 +48,12 @@ from app.modules.fuel.workflow_service import (
     create_receipt,
     create_reversal,
     decide_correction,
+    decide_request,
     post_issue,
     post_receipt,
 )
 from app.modules.identity.models import Department, Permission, Role, RolePermission, User
+from app.modules.platform.models import AuditLog
 from app.modules.procurement.models import Supplier
 
 
@@ -733,3 +735,62 @@ def test_postgres_services_post_opening_issue_and_reversal(pg_engine) -> None:
             select(FuelStockMovement).where(FuelStockMovement.reversal_id == reversal.id)
         )
         assert result is not None and result.previous_balance == 5 and result.new_balance == 10
+
+
+def test_postgres_concurrent_fuel_request_decisions_are_serialized(pg_engine) -> None:
+    with Session(pg_engine, expire_on_commit=False) as session:
+        user, storage = _setup_storage(session)
+        department = Department(code=uuid.uuid4().hex, name="Test")
+        asset = FuelAsset(code=uuid.uuid4().hex, name="Boat", asset_type="boat")
+        reviewers = [
+            User(username=uuid.uuid4().hex, display_name="Reviewer", password_hash="unused")
+            for _ in range(2)
+        ]
+        session.add_all([department, asset, *reviewers])
+        session.flush()
+        item = FuelRequest(
+            reference=uuid.uuid4().hex,
+            department_id=department.id,
+            asset_id=asset.id,
+            fuel_type_id=storage.fuel_type_id,
+            requested_by_id=user.id,
+            litres_requested=10,
+            destination="Depot",
+            purpose="Test",
+            required_date=datetime.now(UTC).date(),
+            submitted_at=datetime.now(UTC),
+            status="submitted",
+        )
+        session.add(item)
+        session.commit()
+        request_id = item.id
+        reviewer_ids = [reviewer.id for reviewer in reviewers]
+    barrier = Barrier(2)
+
+    def review(actor_id: uuid.UUID) -> str:
+        with Session(pg_engine, expire_on_commit=False) as session:
+            barrier.wait(timeout=10)
+            try:
+                decide_request(
+                    session,
+                    request_id,
+                    FuelDecision(decision="approved"),
+                    actor_id=actor_id,
+                    remote_address=None,
+                )
+                return "approved"
+            except HTTPException as exc:
+                assert exc.status_code == 409
+                return "conflict"
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert sorted(pool.map(review, reviewer_ids)) == ["approved", "conflict"]
+    with Session(pg_engine) as session:
+        decisions = list(
+            session.scalars(
+                select(AuditLog).where(
+                    AuditLog.entity_id == request_id, AuditLog.action == "fuel.request_reviewed"
+                )
+            )
+        )
+        assert len(decisions) == 1

@@ -92,11 +92,13 @@ def create_request(
         id=uuid4(),
         **payload.model_dump(),
         status="submitted",
+        submitted_at=datetime.now(UTC),
         requested_by_id=actor.id,
         created_by_id=actor.id,
         updated_by_id=actor.id,
     )
     session.add(item)
+    _flush(session)
     _audit(
         session,
         action="request_submitted",
@@ -104,7 +106,7 @@ def create_request(
         entity_id=item.id,
         actor_id=actor.id,
         remote_address=remote_address,
-        after=payload.model_dump(mode="json"),
+        after={**payload.model_dump(mode="json"), "status": item.status},
     )
     _commit(session)
     return item
@@ -137,7 +139,13 @@ def decide_request(
         entity_id=item.id,
         actor_id=actor_id,
         remote_address=remote_address,
-        after=payload.model_dump(mode="json"),
+        before={"status": "submitted"},
+        after={
+            "status": item.status,
+            "decision": payload.decision,
+            "decided_at": item.decided_at.isoformat(),
+            "comments": payload.comments,
+        },
     )
     _commit(session)
     return item

@@ -1,8 +1,8 @@
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Request, status
-from sqlalchemy import or_, select
+from sqlalchemy import Select, or_, select
 from sqlalchemy.orm import Session
 
 from app.db.session import get_db
@@ -51,6 +51,7 @@ from app.modules.fuel.schemas import (
     FuelTypeResponse,
 )
 from app.modules.fuel.service import (
+    _error,
     assign_pump,
     close_assignment,
     get_pump,
@@ -254,13 +255,30 @@ def fuel_requests(
         AuthenticatedUser,
         Depends(require_any_permission("fuel:request", "fuel:review_requests", "fuel:manage")),
     ],
+    status_filter: Annotated[
+        Literal["draft", "submitted", "approved", "rejected", "cancelled"] | None,
+        Query(alias="status"),
+    ] = None,
     offset: Offset = 0,
     limit: Limit = 100,
 ) -> list[FuelRequest]:
-    query = select(FuelRequest).order_by(FuelRequest.created_at.desc())
+    query = _visible_fuel_requests(actor)
+    if status_filter is not None:
+        query = query.where(FuelRequest.status == status_filter)
+    return list(
+        session.scalars(
+            query.order_by(FuelRequest.created_at.desc(), FuelRequest.id.desc())
+            .offset(offset)
+            .limit(limit)
+        )
+    )
+
+
+def _visible_fuel_requests(actor: AuthenticatedUser) -> Select[tuple[FuelRequest]]:
+    query = select(FuelRequest)
     if not actor.has_permission("fuel:review_requests") and not actor.has_permission("fuel:manage"):
         query = query.where(FuelRequest.requested_by_id == actor.id)
-    return list(session.scalars(query.offset(offset).limit(limit)))
+    return query
 
 
 @router.post("/requests", response_model=FuelRequestResponse, status_code=status.HTTP_201_CREATED)
@@ -268,6 +286,21 @@ def submit_fuel_request(
     payload: FuelRequestCreate, request: Request, session: DatabaseSession, actor: FuelRequester
 ) -> FuelRequest:
     return create_request(session, payload, actor=actor, remote_address=_remote_address(request))
+
+
+@router.get("/requests/{request_id}", response_model=FuelRequestResponse)
+def fuel_request(
+    request_id: UUID,
+    session: DatabaseSession,
+    actor: Annotated[
+        AuthenticatedUser,
+        Depends(require_any_permission("fuel:request", "fuel:review_requests", "fuel:manage")),
+    ],
+) -> FuelRequest:
+    item = session.scalar(_visible_fuel_requests(actor).where(FuelRequest.id == request_id))
+    if item is None:
+        _error(404, "FUEL_REQUEST_NOT_FOUND", "Fuel request was not found.")
+    return item
 
 
 @router.post("/requests/{request_id}/decision", response_model=FuelRequestResponse)

@@ -109,7 +109,7 @@ class FuelRequestCreate(FuelSchema):
     asset_id: UUID
     fuel_type_id: UUID
     litres_requested: PositiveLitres
-    destination: Annotated[str, Field(min_length=1, max_length=250)]
+    destination: Annotated[str, Field(min_length=1, max_length=250, pattern=r".*\S.*")]
     purpose: Reason
     required_date: date
 
@@ -268,6 +268,7 @@ class FuelReceiptLineResponse(FuelReceiptLineCreate):
 class FuelRequestResponse(FuelRequestCreate):
     id: UUID
     requested_by_id: UUID
+    submitted_at: datetime | None
     status: Literal["draft", "submitted", "approved", "rejected", "cancelled"]
     decided_by_id: UUID | None
     decided_at: datetime | None
