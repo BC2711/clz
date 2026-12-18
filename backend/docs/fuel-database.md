@@ -207,10 +207,13 @@ does not support a drum filter because measurements are not linked to drums.
 The activity report accepts only dates. Unsupported filters return an error
 rather than being silently ignored.
 
-Dashboard and report access require `fuel:read` or `fuel:manage`. User activity
-additionally requires `audit_logs:read`, and its exports require
-`audit_logs:export`; its entries include fuel approval decision audit details.
-Report generation and denied audit-report access are audited.
+Dashboard and general report access require `fuel:read` or `fuel:manage`.
+`fuel:stock_read` permits the stock report only, while
+`fuel:usage_reports_read` permits daily, weekly, monthly and departmental
+aggregate issue reports. User activity additionally requires `audit_logs:read`,
+and its exports require `audit_logs:export`; its entries include fuel approval
+decision audit details. Report generation and denied audit-report access are
+audited.
 
 The application posts source documents and movements in one transaction.
 Unlike receipts, the database does not independently check completeness of

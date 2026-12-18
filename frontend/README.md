@@ -36,6 +36,8 @@ to run Oxlint. With the backend running, `npm run test:api` makes an HTTP
 request to the configured health endpoint. The backend allows the Vite
 development origin `http://localhost:5173` by default through `CORS_ORIGINS`;
 set that variable in `backend/.env` if you use a different frontend origin.
+For production preparation and safe database migration, see the
+[fuel deployment checklist](../backend/docs/fuel-deployment-checklist.md).
 
 ## Frontend architecture
 

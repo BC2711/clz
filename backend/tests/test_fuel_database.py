@@ -1115,6 +1115,101 @@ def test_postgres_measured_consumption_is_separate_and_immutable(pg_engine) -> N
         )
 
 
+def test_postgres_concurrent_issues_cannot_overdraw_drum(pg_engine) -> None:
+    with Session(pg_engine, expire_on_commit=False) as session:
+        user, storage = _setup_storage(session)
+        _receipt(session, user, storage, "10")
+        department = Department(code=uuid.uuid4().hex, name="Test")
+        asset = FuelAsset(code=uuid.uuid4().hex, name="Vehicle", asset_type="vehicle")
+        session.add_all([department, asset])
+        session.flush()
+        now = datetime.now(UTC)
+        requests = [
+            FuelRequest(
+                reference=uuid.uuid4().hex,
+                department_id=department.id,
+                asset_id=asset.id,
+                fuel_type_id=storage.fuel_type_id,
+                requested_by_id=user.id,
+                litres_requested=6,
+                destination="Depot",
+                purpose="Test",
+                required_date=now.date(),
+                status="approved",
+                decided_by_id=user.id,
+                decided_at=now,
+            )
+            for _ in range(2)
+        ]
+        pumps = [FuelPump(code=uuid.uuid4().hex, meter_type="unknown") for _ in requests]
+        session.add_all([*requests, *pumps])
+        session.flush()
+        assignments = [
+            FuelPumpAssignment(
+                pump_id=pump.id, storage_unit_id=storage.id, starts_at=now - timedelta(hours=1)
+            )
+            for pump in pumps
+        ]
+        session.add_all(assignments)
+        session.commit()
+        issue_ids = []
+        for request, assignment in zip(requests, assignments, strict=True):
+            issue = create_issue(
+                session,
+                FuelIssueCreate(
+                    reference=uuid.uuid4().hex, request_id=request.id, driver_or_operator="Operator"
+                ),
+                actor_id=user.id,
+                remote_address=None,
+            )
+            add_issue_line(
+                session,
+                issue.id,
+                FuelIssueLineCreate(
+                    storage_unit_id=storage.id,
+                    pump_assignment_id=assignment.id,
+                    line_number=1,
+                    litres=6,
+                    measurement_method="manual",
+                    manual_reason="Meter unavailable",
+                ),
+                actor_id=user.id,
+                remote_address=None,
+            )
+            issue_ids.append(issue.id)
+        user_id, storage_id = user.id, storage.id
+    barrier = Barrier(2)
+
+    def post(issue_id: uuid.UUID) -> str:
+        with Session(pg_engine, expire_on_commit=False) as session:
+            barrier.wait(timeout=10)
+            try:
+                post_issue(session, issue_id, actor_id=user_id, remote_address=None)
+                return "posted"
+            except HTTPException as exc:
+                assert exc.status_code == 409
+                assert exc.detail["code"] == "INSUFFICIENT_FUEL"
+                return "rejected"
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert sorted(pool.map(post, issue_ids)) == ["posted", "rejected"]
+    with Session(pg_engine) as session:
+        movements = list(
+            session.scalars(
+                select(FuelStockMovement).where(
+                    FuelStockMovement.storage_unit_id == storage_id,
+                    FuelStockMovement.issue_line_id.is_not(None),
+                )
+            )
+        )
+        assert len(movements) == 1
+        assert movements[0].previous_balance == 10
+        assert movements[0].new_balance == 4
+        assert sorted(
+            session.scalars(select(FuelIssue.status).where(FuelIssue.id.in_(issue_ids)))
+        ) == ["draft", "posted"]
+
+
 def test_postgres_resettable_issues_are_atomic_and_enforce_approved_quantity(pg_engine) -> None:
     with Session(pg_engine, expire_on_commit=False) as session:
         user, storage = _setup_storage(session)

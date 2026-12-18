@@ -52,8 +52,8 @@ Interactive OpenAPI documentation is available at `/docs`; the schema is at
 `/openapi.json`.
 
 The [fuel database design](docs/fuel-database.md) describes the separate fuel
-ledger, storage and pump APIs, and the remaining work before fuel issuing can
-be used.
+ledger and operational APIs. See the [fuel deployment checklist](docs/fuel-deployment-checklist.md)
+before deploying or migrating an existing installation.
 
 ## Health checks
 
