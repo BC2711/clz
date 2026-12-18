@@ -2,6 +2,7 @@ from fastapi import APIRouter
 
 from app.api.routes.health import router as health_router
 from app.core.errors import ErrorResponse
+from app.modules.fuel.report_routes import router as fuel_reports_router
 from app.modules.fuel.routes import router as fuel_router
 from app.modules.identity.admin_catalog_routes import router as admin_catalog_router
 from app.modules.identity.admin_routes import router as admin_users_router
@@ -38,6 +39,7 @@ api_router.include_router(
 api_router.include_router(departments_router, tags=["departments"], responses=API_ERROR_RESPONSES)
 api_router.include_router(inventory_router, tags=["inventory"], responses=API_ERROR_RESPONSES)
 api_router.include_router(fuel_router, responses=API_ERROR_RESPONSES)
+api_router.include_router(fuel_reports_router, responses=API_ERROR_RESPONSES)
 api_router.include_router(procurement_router, responses=API_ERROR_RESPONSES)
 api_router.include_router(requisitions_router, tags=["workflow"], responses=API_ERROR_RESPONSES)
 api_router.include_router(stock_operations_router, responses=API_ERROR_RESPONSES)

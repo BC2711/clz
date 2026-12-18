@@ -153,7 +153,9 @@ def storage_response(
     )
 
 
-def list_storage(session: Session, *, offset: int, limit: int) -> list[FuelStorageUnitResponse]:
+def list_storage(
+    session: Session, *, offset: int, limit: int | None
+) -> list[FuelStorageUnitResponse]:
     totals = (
         select(
             FuelStockMovement.storage_unit_id,

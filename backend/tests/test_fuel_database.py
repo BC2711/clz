@@ -33,6 +33,7 @@ from app.modules.fuel.models import (
     FuelStorageUnit,
     FuelType,
 )
+from app.modules.fuel.reporting import FuelReportFilters, generate_fuel_report
 from app.modules.fuel.schemas import (
     FuelAdjustmentCreate,
     FuelConsumptionCreate,
@@ -1107,6 +1108,20 @@ def test_postgres_resettable_issues_are_atomic_and_enforce_approved_quantity(pg_
         assert sorted(
             session.scalars(select(FuelIssue.status).where(FuelIssue.id.in_(issue_ids)))
         ) == ["draft", "posted"]
+        filters = FuelReportFilters(storage_unit_id=storage_id, start_date=now.date())
+        for report_name in ("daily-issues", "weekly-issues", "monthly-issues"):
+            rows, _, total = generate_fuel_report(session, report_name, filters, offset=0, limit=10)
+            assert total == 1
+            assert rows[0]["litres_issued"] == 3
+            assert rows[0]["period_start"] == (
+                now.date()
+                if report_name == "daily-issues"
+                else (
+                    now.date() - timedelta(days=now.weekday())
+                    if report_name == "weekly-issues"
+                    else now.date().replace(day=1)
+                )
+            )
     with Session(pg_engine, expire_on_commit=False) as session:
         issue = create_issue(
             session,

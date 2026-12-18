@@ -1,10 +1,12 @@
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from io import BytesIO
 from uuid import UUID, uuid4
 
 import pytest
 from fastapi.testclient import TestClient
+from openpyxl import load_workbook
 from sqlalchemy import create_engine, event, select
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
@@ -37,8 +39,17 @@ from app.modules.identity.policies import ROLE_NAMES, ROLE_PERMISSIONS, Permissi
 from app.modules.identity.security import hash_password
 from app.modules.platform.models import AuditLog, Notification
 from app.modules.procurement.models import Supplier
+from app.modules.reporting.export import xlsx_bytes
 
 PASSWORD = "Fuel-Test-Passphrase-123"
+
+
+def test_fuel_excel_preserves_decimal_precision() -> None:
+    value = Decimal("99999999999999.123456")
+    data = xlsx_bytes("fuel", ["litres"], [{"litres": value}], preserve_decimal=True)
+    sheet = load_workbook(BytesIO(data), read_only=True).active
+    assert sheet is not None
+    assert list(sheet.values)[1][0] == str(value)
 
 
 def test_reconciliation_approval_and_low_stock_thresholds(fuel_api) -> None:
@@ -63,6 +74,7 @@ def test_reconciliation_approval_and_low_stock_thresholds(fuel_api) -> None:
     assert client.get(f"/api/v1/fuel/storage-units/{drum['id']}", headers=stores).json()[
         "is_low_stock"
     ]
+    assert len(client.get("/api/v1/fuel/dashboard", headers=stores).json()["low_stock_alerts"]) == 1
     opening = client.post(
         "/api/v1/fuel/adjustments",
         headers=stores,
@@ -195,6 +207,40 @@ def test_reconciliation_approval_and_low_stock_thresholds(fuel_api) -> None:
             )
         )
         assert actions == {"fuel.reconciliation_submitted", "fuel.type_threshold_updated"}
+    for report_name in ("reconciliations", "variances", "adjustments"):
+        response = client.get(
+            f"/api/v1/fuel/reports/{report_name}",
+            headers=stores,
+            params={"storage_unit_id": drum["id"]},
+        )
+        assert response.status_code == 200, response.text
+        assert response.json()["total"] >= 1
+    assert client.get("/api/v1/fuel/reports/user-activity", headers=stores).status_code == 403
+    activity = client.get("/api/v1/fuel/reports/user-activity", headers=admin)
+    assert activity.status_code == 200, activity.text
+    assert any("decision" in str(row["details"]) for row in activity.json()["rows"])
+    _assert_fuel_exports(client, stores, ("reconciliations", "variances", "adjustments"))
+    _assert_fuel_exports(client, admin, ("user-activity",))
+    with Session(engine) as session:
+        export_grant = session.scalar(
+            select(RolePermission)
+            .join(Role, Role.id == RolePermission.role_id)
+            .join(Permission, Permission.id == RolePermission.permission_id)
+            .where(
+                Role.code == RoleCode.SYSTEM_ADMINISTRATOR.value,
+                Permission.code == PermissionCode.AUDIT_LOGS_EXPORT.value,
+            )
+        )
+        assert export_grant is not None
+        session.delete(export_grant)
+        session.commit()
+    assert client.get("/api/v1/fuel/reports/user-activity", headers=admin).status_code == 200
+    assert (
+        client.get(
+            "/api/v1/fuel/reports/user-activity", headers=admin, params={"format": "csv"}
+        ).status_code
+        == 403
+    )
 
 
 def test_reconciliation_rejects_stale_counts_and_adjustments(fuel_api) -> None:
@@ -361,6 +407,25 @@ def _pump(client: TestClient, headers: dict[str, str], code: str, meter_type: st
     return response.json()
 
 
+def _assert_fuel_exports(
+    client: TestClient, headers: dict[str, str], names: tuple[str, ...]
+) -> None:
+    for name in names:
+        for export_format in ("csv", "xlsx", "pdf"):
+            result = client.get(
+                f"/api/v1/fuel/reports/{name}", headers=headers, params={"format": export_format}
+            )
+            assert result.status_code == 200, (name, export_format, result.text)
+            if export_format == "csv":
+                assert result.content.decode("utf-8-sig").splitlines()[0]
+            elif export_format == "xlsx":
+                sheet = load_workbook(BytesIO(result.content), read_only=True).active
+                assert sheet is not None
+                assert next(sheet.values)
+            else:
+                assert result.content.startswith(b"%PDF-")
+
+
 def test_storage_permissions_capacity_balance_and_history(fuel_api) -> None:
     client, engine, ids = fuel_api
     assert client.get("/api/v1/fuel/storage-units").status_code == 401
@@ -468,6 +533,20 @@ def test_receipt_posting_is_atomic_and_rejects_duplicate_and_mixed_fuel(fuel_api
         assert history[0]["related_transaction_reference"] == "DELIVERY-1"
         assert Decimal(history[0]["previous_balance"]) == 0
         assert Decimal(history[0]["new_balance"]) == Decimal(quantity)
+    report = client.get(
+        "/api/v1/fuel/reports/receipts",
+        headers=headers,
+        params={"storage_unit_id": first["id"], "fuel_type_id": str(ids["diesel"])},
+    )
+    assert report.status_code == 200, report.text
+    assert report.json()["total"] == 1
+    assert Decimal(report.json()["rows"][0]["litres_received"]) == 5
+    dashboard = client.get("/api/v1/fuel/dashboard", headers=headers)
+    assert dashboard.status_code == 200, dashboard.text
+    assert Decimal(dashboard.json()["diesel_balance_litres"]) == Decimal("12.5")
+    assert Decimal(dashboard.json()["litres_received"]) == Decimal("12.5")
+    assert dashboard.json()["active_drums"] == 3
+    _assert_fuel_exports(client, headers, ("receipts",))
 
 
 def test_approved_corrections_require_another_user_and_are_auditable(fuel_api) -> None:
@@ -542,7 +621,7 @@ def test_approved_corrections_require_another_user_and_are_auditable(fuel_api) -
 
 
 def test_request_approval_and_issue_enforce_remaining_quantity(fuel_api) -> None:
-    client, _, ids = fuel_api
+    client, engine, ids = fuel_api
     stores = _headers(client)
     admin = _headers(client, RoleCode.SYSTEM_ADMINISTRATOR)
     requester = _headers(client, RoleCode.DEPARTMENT_USER)
@@ -598,12 +677,13 @@ def test_request_approval_and_issue_enforce_remaining_quantity(fuel_api) -> None
             "fuel_type_id": str(ids["diesel"]),
             "litres_requested": "7",
             "destination": "Depot",
-            "purpose": "Trip",
+            "purpose": "Trip " + "x" * 2000,
             "required_date": datetime.now(UTC).date().isoformat(),
         },
     )
     assert request.status_code == 201, request.text
     request_id = request.json()["id"]
+    assert client.get("/api/v1/fuel/dashboard", headers=stores).json()["pending_requests"] == 1
     assert (
         client.post(
             f"/api/v1/fuel/requests/{request_id}/decision",
@@ -664,7 +744,7 @@ def test_request_approval_and_issue_enforce_remaining_quantity(fuel_api) -> None
             json={
                 "reference": f"ISSUE-{index}",
                 "request_id": request_id,
-                "driver_or_operator": "Operator",
+                "driver_or_operator": "=Operator",
                 "odometer": "1234",
             },
         )
@@ -749,12 +829,110 @@ def test_request_approval_and_issue_enforce_remaining_quantity(fuel_api) -> None
     assert Decimal(by_reference["ISSUE-1"]["net_litres_issued"]) == 0
     assert Decimal(by_reference["ISSUE-2"]["net_litres_issued"]) == 3
     assert Decimal(by_reference["ISSUE-2"]["odometer"]) == 1234
-    assert by_reference["ISSUE-2"]["driver_or_operator"] == "Operator"
+    assert by_reference["ISSUE-2"]["driver_or_operator"] == "=Operator"
     assert by_reference["ISSUE-2"]["destination"] == "Depot"
     assert (
         client.get(f"/api/v1/fuel/assets/{asset.json()['id']}/consumption", headers=stores).json()
         == []
     )
+    path = "/api/v1/fuel/reports/issues"
+    assert client.get(path, headers=requester).status_code == 403
+    issues = client.get(
+        path,
+        headers=stores,
+        params={"department_id": str(ids["department"]), "asset_id": asset.json()["id"]},
+    )
+    assert issues.status_code == 200, issues.text
+    report_rows = {row["issue_reference"]: row for row in issues.json()["rows"]}
+    assert issues.json()["total"] == 2
+    assert report_rows["ISSUE-1"]["purpose"] == "Trip " + "x" * 2000
+    assert Decimal(report_rows["ISSUE-1"]["litres_reversed"]) == 5
+    assert Decimal(report_rows["ISSUE-2"]["net_litres_issued"]) == 3
+    page = client.get(path, headers=stores, params={"limit": 1, "offset": 1}).json()
+    assert page["total"] == 2 and len(page["rows"]) == 1
+    assert (
+        client.get(path, headers=stores, params={"fuel_type_id": str(ids["petrol"])}).json()[
+            "total"
+        ]
+        == 0
+    )
+    assert (
+        client.get(path, headers=stores, params={"start_date": "2100-01-01"}).json()["total"] == 0
+    )
+    for name in ("daily-issues", "weekly-issues", "monthly-issues", "departmental-usage"):
+        grouped = client.get(f"/api/v1/fuel/reports/{name}", headers=stores)
+        assert grouped.status_code == 200, grouped.text
+        assert Decimal(grouped.json()["rows"][0]["litres_issued"]) == 8
+        assert Decimal(grouped.json()["rows"][0]["net_litres_issued"]) == 3
+    assert client.get("/api/v1/fuel/reports/vehicle-issues", headers=stores).json()["total"] == 2
+    assert client.get("/api/v1/fuel/reports/boat-issues", headers=stores).json()["total"] == 0
+    assert client.get("/api/v1/fuel/reports/drum-movements", headers=stores).json()["total"] == 4
+    assert client.get("/api/v1/fuel/reports/stock", headers=stores).json()["total"] == 1
+    assert (
+        client.get(
+            "/api/v1/fuel/reports/stock",
+            headers=stores,
+            params={"department_id": str(ids["department"])},
+        ).status_code
+        == 422
+    )
+    dashboard = client.get("/api/v1/fuel/dashboard", headers=stores).json()
+    assert Decimal(dashboard["diesel_balance_litres"]) == 17
+    assert Decimal(dashboard["litres_issued"]) == 8
+    assert Decimal(dashboard["net_litres_issued"]) == 3
+    assert dashboard["active_pumps"] == 1
+    assert len(dashboard["recent_transactions"]) == 4
+    csv = client.get(path, headers=stores, params={"format": "csv", "limit": 1})
+    assert csv.status_code == 200 and "issue_reference" in csv.text
+    assert "'=Operator" in csv.text
+    assert csv.headers["x-total-count"] == "2"
+    excel = client.get(path, headers=stores, params={"format": "xlsx"})
+    assert excel.status_code == 200
+    sheet = load_workbook(BytesIO(excel.content), read_only=True).active
+    assert sheet is not None
+    spreadsheet_rows = list(sheet.values)
+    assert "issue_reference" in spreadsheet_rows[0]
+    issued_column = spreadsheet_rows[0].index("litres_issued")
+    assert isinstance(spreadsheet_rows[1][issued_column], str)
+    operator_column = spreadsheet_rows[0].index("driver_or_operator")
+    assert spreadsheet_rows[1][operator_column] == "'=Operator"
+    pdf = client.get(path, headers=stores, params={"format": "pdf"})
+    assert pdf.status_code == 200 and pdf.content.startswith(b"%PDF-")
+    _assert_fuel_exports(
+        client,
+        stores,
+        (
+            "daily-issues",
+            "weekly-issues",
+            "monthly-issues",
+            "departmental-usage",
+            "vehicle-issues",
+            "boat-issues",
+            "drum-movements",
+            "stock",
+        ),
+    )
+    yesterday = (datetime.now(UTC) - timedelta(days=1)).date()
+    with Session(engine) as session:
+        old_issue = session.scalar(select(FuelIssue).where(FuelIssue.reference == "ISSUE-1"))
+        assert old_issue is not None
+        old_issue.issued_at = datetime.combine(yesterday, datetime.min.time(), UTC)
+        session.commit()
+    historical = client.get(path, headers=stores, params={"end_date": yesterday.isoformat()}).json()
+    assert historical["total"] == 1
+    assert Decimal(historical["rows"][0]["litres_reversed"]) == 0
+    assert Decimal(historical["rows"][0]["net_litres_issued"]) == 5
+    with Session(engine) as session:
+        original_request = session.scalar(
+            select(FuelRequest).where(FuelRequest.reference == "REQ-1")
+        )
+        assert original_request is not None
+        original_request.purpose = "x" * 32768
+        session.commit()
+    oversized = client.get(path, headers=stores, params={"format": "xlsx"})
+    assert oversized.status_code == 422
+    assert oversized.json()["error"]["code"] == "REPORT_CELL_TOO_LONG"
+    assert "x" * 32768 in client.get(path, headers=stores, params={"format": "csv"}).text
 
 
 def test_asset_register_and_separate_measured_consumption(fuel_api) -> None:
@@ -878,6 +1056,27 @@ def test_asset_register_and_separate_measured_consumption(fuel_api) -> None:
     assert len(client.get(f"/api/v1/fuel/assets/{boat_id}/consumption", headers=stores).json()) == 1
     with Session(engine) as session:
         assert session.scalar(select(FuelStockMovement.id)) is None
+    for kind, asset_id, expected_rate in (
+        ("vehicle", vehicle_id, Decimal("8")),
+        ("boat", boat_id, Decimal("2.5")),
+    ):
+        report = client.get(
+            f"/api/v1/fuel/reports/{kind}-consumption",
+            headers=stores,
+            params={"asset_id": asset_id, "department_id": str(ids["department"])},
+        )
+        assert report.status_code == 200, report.text
+        assert report.json()["total"] == 1
+        assert Decimal(report.json()["rows"][0]["consumption_rate"]) == expected_rate
+        assert "litres_issued" not in report.json()["rows"][0]
+        for export_format in ("csv", "xlsx", "pdf"):
+            exported = client.get(
+                f"/api/v1/fuel/reports/{kind}-consumption",
+                headers=stores,
+                params={"format": export_format, "asset_id": asset_id},
+            )
+            assert exported.status_code == 200, exported.text
+            assert exported.content
 
 
 def test_resettable_dispensing_details_and_draft_cancellation(fuel_api) -> None:

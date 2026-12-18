@@ -38,6 +38,8 @@ def xlsx_bytes(
     report_name: str,
     columns: list[str],
     rows: list[dict[str, object]],
+    *,
+    preserve_decimal: bool = False,
 ) -> bytes:
     from openpyxl import Workbook
     from openpyxl.styles import Font, PatternFill
@@ -56,7 +58,7 @@ def xlsx_bytes(
             if isinstance(value, UUID):
                 value = str(value)
             elif isinstance(value, Decimal):
-                value = float(value)
+                value = str(value) if preserve_decimal else float(value)
             elif isinstance(value, datetime) and value.tzinfo is not None:
                 value = value.isoformat()
             values.append(value)
@@ -129,6 +131,7 @@ def pdf_bytes(
         colWidths=[available_width / max(len(columns), 1)] * len(columns),
         repeatRows=1,
         splitByRow=1,
+        splitInRow=1,
     )
     table.setStyle(
         TableStyle(

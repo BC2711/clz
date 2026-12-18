@@ -168,6 +168,50 @@ and `is_low_stock`, which is true when the balance is at or below it. A null
 effective threshold disables the indicator. These are per-drum indicators,
 not aggregate fuel-type stock alerts.
 
+`GET /dashboard` returns current diesel and petrol balances, all drum balances,
+active equipment counts, low-stock alerts, submitted request count and the ten
+most recent ledger movements. Received and issued totals are lifetime gross
+quantities; separate net totals account for approved reversals. Inactive drums
+remain in balances, but do not produce low-stock alerts.
+
+`GET /reports/{name}` supports `format=json|csv|xlsx|pdf` and database-level
+pagination with `offset` and `limit` (default 100, maximum 5,000). Exports
+contain the requested page, with the total and pagination in response headers;
+request subsequent pages for a larger export. CSV and XLSX use the existing
+formula-injection protections. Fuel XLSX decimal values are text so that
+quantities are not rounded to Excel's floating-point precision.
+XLSX exports reject values exceeding Excel's cell length limit rather than
+truncating them; use CSV or PDF for those records.
+
+Available names are `receipts`, `issues`, `daily-issues`, `weekly-issues`,
+`monthly-issues`, `stock`, `drum-movements`, `departmental-usage`,
+`vehicle-issues`, `vehicle-consumption`, `boat-issues`, `boat-consumption`,
+`reconciliations`, `variances`, `adjustments`, and `user-activity`.
+Issue and receipt rows represent posted ledger allocations, not drafts.
+Issue summaries and departmental usage are **fuel issued**, not consumption.
+They include gross, reversed and net issued litres; reversal quantities are
+as of the inclusive report end date, or current if no end date is provided.
+Daily, weekly and monthly issue totals group by fuel type; weeks start Monday.
+Consumption reports use only independently recorded measured consumption,
+never fuel issues. Their date is the measurement period end; the evidence is
+user-supplied. Filtering them by department uses the asset's current
+department, not a historical department snapshot.
+
+Date ranges are inclusive UTC calendar dates. Receipts filter on delivery
+time, issues on issue time, movements and adjustments on ledger time, counts
+on count time, and activity on audit time. Stock is a current snapshot and
+does not accept date filters. Fuel type and drum filters apply to receipts,
+issues, stock, movements, reconciliations, variances and adjustments.
+Department and asset filters apply to issues and consumption; consumption
+does not support a drum filter because measurements are not linked to drums.
+The activity report accepts only dates. Unsupported filters return an error
+rather than being silently ignored.
+
+Dashboard and report access require `fuel:read` or `fuel:manage`. User activity
+additionally requires `audit_logs:read`, and its exports require
+`audit_logs:export`; its entries include fuel approval decision audit details.
+Report generation and denied audit-report access are audited.
+
 The application posts source documents and movements in one transaction.
 Unlike receipts, the database does not independently check completeness of
 all other posted documents. Linked Stores receipts require an explicit
