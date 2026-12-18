@@ -66,9 +66,68 @@ class FuelPumpAssignmentCreate(FuelSchema):
 
 class FuelAssetCreate(FuelSchema):
     code: Code
-    name: Annotated[str, Field(min_length=1, max_length=200)]
+    name: Annotated[str, Field(min_length=1, max_length=200, pattern=r".*\S.*")]
     asset_type: Literal["vehicle", "boat"]
+    department_id: UUID
+    registration_number: (
+        Annotated[str, Field(min_length=1, max_length=150, pattern=r".*\S.*")] | None
+    ) = None
+    boat_identifier: (
+        Annotated[str, Field(min_length=1, max_length=150, pattern=r".*\S.*")] | None
+    ) = None
+    engine_identifier: (
+        Annotated[str, Field(min_length=1, max_length=150, pattern=r".*\S.*")] | None
+    ) = None
+
+    @model_validator(mode="after")
+    def validate_category_details(self) -> FuelAssetCreate:
+        if self.asset_type == "vehicle":
+            if self.registration_number is None or self.boat_identifier or self.engine_identifier:
+                raise ValueError("Vehicles require a registration number and no boat identifiers.")
+        elif self.boat_identifier is None or self.registration_number:
+            raise ValueError("Boats require a boat identifier and no vehicle registration.")
+        return self
+
+
+class FuelAssetUpdate(FuelSchema):
+    name: Annotated[str, Field(min_length=1, max_length=200, pattern=r".*\S.*")] | None = None
     department_id: UUID | None = None
+    registration_number: (
+        Annotated[str, Field(min_length=1, max_length=150, pattern=r".*\S.*")] | None
+    ) = None
+    boat_identifier: (
+        Annotated[str, Field(min_length=1, max_length=150, pattern=r".*\S.*")] | None
+    ) = None
+    engine_identifier: (
+        Annotated[str, Field(min_length=1, max_length=150, pattern=r".*\S.*")] | None
+    ) = None
+    is_active: bool | None = None
+
+    @model_validator(mode="after")
+    def validate_required_fields(self) -> FuelAssetUpdate:
+        for field in ("name", "department_id", "is_active"):
+            if field in self.model_fields_set and getattr(self, field) is None:
+                raise ValueError(f"{field} cannot be null.")
+        return self
+
+
+class FuelConsumptionCreate(FuelSchema):
+    client_transaction_id: UUID | None = None
+    fuel_type_id: UUID
+    period_start: AwareDatetime
+    period_end: AwareDatetime
+    start_reading: Litres
+    end_reading: Litres
+    litres_consumed: Litres
+    evidence_reference: Annotated[str, Field(min_length=1, max_length=1000, pattern=r".*\S.*")]
+
+    @model_validator(mode="after")
+    def validate_interval(self) -> FuelConsumptionCreate:
+        if self.period_end <= self.period_start:
+            raise ValueError("The measurement period must end after it starts.")
+        if self.end_reading <= self.start_reading:
+            raise ValueError("The ending reading must exceed the starting reading.")
+        return self
 
 
 class FuelReceiptLineCreate(FuelSchema):
@@ -240,9 +299,47 @@ class FuelPumpAssignmentResponse(FuelSchema):
     ends_at: datetime | None
 
 
-class FuelAssetResponse(FuelAssetCreate):
+class FuelAssetResponse(FuelSchema):
     id: UUID
+    code: str
+    name: str
+    asset_type: Literal["vehicle", "boat"]
+    department_id: UUID | None
+    registration_number: str | None
+    boat_identifier: str | None
+    engine_identifier: str | None
     is_active: bool
+
+
+class FuelConsumptionResponse(FuelConsumptionCreate):
+    id: UUID
+    asset_id: UUID
+    period_start: datetime
+    period_end: datetime
+    reading_type: Literal["odometer", "engine_hours"]
+    recorded_by_id: UUID
+    created_at: datetime
+    consumption_rate: Decimal
+    rate_unit: Literal["litres_per_100_km", "litres_per_engine_hour"]
+
+
+class FuelAssetIssueHistory(FuelSchema):
+    issue_id: UUID
+    issue_reference: str
+    request_reference: str
+    fuel_type_id: UUID
+    department_id: UUID
+    driver_or_operator: str | None
+    destination: str
+    purpose: str
+    issued_at: datetime
+    issued_by_id: UUID
+    authorised_by_id: UUID
+    odometer: Decimal | None
+    engine_hours: Decimal | None
+    litres_issued: Decimal
+    litres_reversed: Decimal
+    net_litres_issued: Decimal
 
 
 class FuelReceiptResponse(FuelSchema):

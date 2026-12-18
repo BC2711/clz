@@ -122,10 +122,45 @@ class FuelAsset(AuditedEntity):
     code: Mapped[str] = mapped_column(String(100), nullable=False)
     name: Mapped[str] = mapped_column(String(200), nullable=False)
     asset_type: Mapped[str] = mapped_column(String(20), nullable=False)
+    registration_number: Mapped[str | None] = mapped_column(String(150))
+    boat_identifier: Mapped[str | None] = mapped_column(String(150))
+    engine_identifier: Mapped[str | None] = mapped_column(String(150))
     department_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("departments.id", ondelete="RESTRICT"), index=True
     )
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="true")
+
+
+class FuelConsumptionMeasurement(ImmutableAuditedEntity):
+    __tablename__ = "fuel_consumption_measurements"
+    __table_args__ = (
+        UniqueConstraint("client_transaction_id", name="fuel_consumption_client_transaction"),
+        CheckConstraint("reading_type IN ('odometer', 'engine_hours')", name="reading_type_valid"),
+        CheckConstraint(
+            "start_reading >= 0 AND end_reading > start_reading", name="reading_interval_valid"
+        ),
+        CheckConstraint("litres_consumed >= 0", name="litres_nonnegative"),
+        CheckConstraint("period_end > period_start", name="period_valid"),
+        CheckConstraint("length(trim(evidence_reference)) > 0", name="evidence_nonempty"),
+    )
+
+    client_transaction_id: Mapped[uuid.UUID | None] = mapped_column()
+    asset_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("fuel_assets.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    fuel_type_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("fuel_types.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    reading_type: Mapped[str] = mapped_column(String(20), nullable=False)
+    start_reading: Mapped[Decimal] = mapped_column(Numeric(20, 6), nullable=False)
+    end_reading: Mapped[Decimal] = mapped_column(Numeric(20, 6), nullable=False)
+    litres_consumed: Mapped[Decimal] = mapped_column(Numeric(20, 6), nullable=False)
+    period_start: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    period_end: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    evidence_reference: Mapped[str] = mapped_column(String(1000), nullable=False)
+    recorded_by_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
 
 
 class FuelReceipt(AuditedEntity):

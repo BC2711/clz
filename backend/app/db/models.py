@@ -8,6 +8,7 @@ from app.modules.disposal.models import (
 from app.modules.fuel.models import (
     FuelAdjustment,
     FuelAsset,
+    FuelConsumptionMeasurement,
     FuelIssue,
     FuelIssueLine,
     FuelMeterReading,
@@ -78,6 +79,7 @@ __all__ = [
     "DisposalRequest",
     "FuelAdjustment",
     "FuelAsset",
+    "FuelConsumptionMeasurement",
     "FuelIssue",
     "FuelIssueLine",
     "FuelMeterReading",

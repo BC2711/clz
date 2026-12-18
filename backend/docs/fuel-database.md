@@ -97,6 +97,27 @@ without a reliably recorded submission time retain a null value. Procurement
 approval does not change stock. No approval-limit policy currently exists in
 CLZ, so no additional fuel-specific limit is imposed.
 
+New vehicle records require a department, description (`name`) and
+`registration_number`; boats require a department, description and
+`boat_identifier`, with an optional `engine_identifier`. Use
+`PATCH /assets/{id}` to update details or deactivate an asset. Historical
+assets retain null identifiers until explicitly updated. Inactive assets
+cannot receive new requests or issues. A vehicle issue may record an odometer
+reading; a boat issue may record engine hours.
+
+`GET /assets/{id}/issues` returns posted issue history, including driver or
+operator, route, purpose, readings, issued litres and separately reversed
+litres. These are **not consumption figures**.
+`POST /assets/{id}/consumption` records independently measured litres,
+an odometer or engine-hour interval, dates, fuel type and an evidence
+reference. Its response calculates litres per 100 km for vehicles or litres
+per engine hour for boats, rounded to four decimal places. The application
+records the supplied evidence but does not independently verify it. Each
+measurement is an immutable individual observation; overlapping observations
+are not automatically combined or inferred from fuel issues.
+`GET /assets/{id}/consumption` lists those measurements and rates. Recording
+consumption does not change drum balances.
+
 Stores create `/issues` with a driver or operator, add `/issues/{id}/lines`
 with a drum and pump assignment, record pump readings where applicable, then
 confirm via `/issues/{id}/post`. `GET /issues/{id}` includes the approved
@@ -129,6 +150,8 @@ verified, not guessed. Existing draft receipts without delivery details cannot
 be posted by the new workflow. The migration also refuses to downgrade while
 new ledger data exists.
 The submission-time migration refuses downgrade when submission times exist.
+The asset migration refuses downgrade while new identifiers or consumption
+measurements exist.
 
 The migration refuses to downgrade while fuel records exist. Back up and plan
 any data removal separately; downgrading an empty fuel schema removes its

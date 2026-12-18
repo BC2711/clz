@@ -62,6 +62,7 @@ EXPECTED_TABLES = {
     "fuel_pumps",
     "fuel_pump_assignments",
     "fuel_assets",
+    "fuel_consumption_measurements",
     "fuel_receipts",
     "fuel_receipt_lines",
     "fuel_requests",

@@ -14,9 +14,11 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
 
 from app.db.models import Base
+from app.modules.fuel.asset_service import create_consumption, issue_history
 from app.modules.fuel.models import (
     FuelAdjustment,
     FuelAsset,
+    FuelConsumptionMeasurement,
     FuelIssue,
     FuelIssueLine,
     FuelMeterReading,
@@ -33,6 +35,7 @@ from app.modules.fuel.models import (
 )
 from app.modules.fuel.schemas import (
     FuelAdjustmentCreate,
+    FuelConsumptionCreate,
     FuelDecision,
     FuelIssueCreate,
     FuelIssueLineCreate,
@@ -798,6 +801,12 @@ def test_postgres_services_post_opening_issue_and_reversal(pg_engine) -> None:
         assert post_issue(
             session, metered_issue.id, actor_id=user.id, remote_address=None
         ).status == ("posted")
+        history = {
+            entry.issue_id: entry for entry in issue_history(session, asset.id, offset=0, limit=100)
+        }
+        assert history[issue.id].litres_reversed == 5
+        assert history[issue.id].net_litres_issued == 0
+        assert history[metered_issue.id].net_litres_issued == 5
         with pytest.raises(DBAPIError, match="Finalized fuel documents"), session.begin_nested():
             session.execute(
                 text("UPDATE fuel_issues SET driver_or_operator = 'Changed' WHERE id = :id"),
@@ -871,6 +880,49 @@ def test_postgres_concurrent_fuel_request_decisions_are_serialized(pg_engine) ->
             )
         )
         assert len(decisions) == 1
+
+
+def test_postgres_measured_consumption_is_separate_and_immutable(pg_engine) -> None:
+    with Session(pg_engine, expire_on_commit=False) as session:
+        user, storage = _setup_storage(session)
+        asset = FuelAsset(code=uuid.uuid4().hex, name="Boat", asset_type="boat")
+        session.add(asset)
+        session.commit()
+        now = datetime.now(UTC)
+        measurement = create_consumption(
+            session,
+            asset.id,
+            FuelConsumptionCreate(
+                fuel_type_id=storage.fuel_type_id,
+                period_start=now - timedelta(days=2),
+                period_end=now - timedelta(days=1),
+                start_reading=10,
+                end_reading=15,
+                litres_consumed=Decimal("12.5"),
+                evidence_reference="Measured engine record",
+            ),
+            actor_id=user.id,
+            remote_address=None,
+        )
+        assert measurement.consumption_rate == Decimal("2.5")
+        assert measurement.rate_unit == "litres_per_engine_hour"
+        assert (
+            session.scalar(
+                select(FuelStockMovement.id).where(FuelStockMovement.storage_unit_id == storage.id)
+            )
+            is None
+        )
+        with (
+            pytest.raises(DBAPIError, match="measurement records are immutable"),
+            session.begin_nested(),
+        ):
+            session.execute(
+                text("UPDATE fuel_consumption_measurements SET litres_consumed = 1 WHERE id = :id"),
+                {"id": measurement.id},
+            )
+        assert session.get(FuelConsumptionMeasurement, measurement.id).litres_consumed == Decimal(
+            "12.5"
+        )
 
 
 def test_postgres_resettable_issues_are_atomic_and_enforce_approved_quantity(pg_engine) -> None:

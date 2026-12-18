@@ -6,9 +6,18 @@ from sqlalchemy import Select, or_, select
 from sqlalchemy.orm import Session
 
 from app.db.session import get_db
+from app.modules.fuel.asset_service import (
+    consumption_response,
+    create_asset,
+    create_consumption,
+    get_asset,
+    issue_history,
+    update_asset,
+)
 from app.modules.fuel.models import (
     FuelAdjustment,
     FuelAsset,
+    FuelConsumptionMeasurement,
     FuelIssue,
     FuelIssueLine,
     FuelMeterReading,
@@ -24,9 +33,13 @@ from app.modules.fuel.schemas import (
     FuelAdjustmentCreate,
     FuelAdjustmentResponse,
     FuelAssetCreate,
+    FuelAssetIssueHistory,
     FuelAssetResponse,
+    FuelAssetUpdate,
     FuelAssignmentClose,
     FuelAssignmentCreate,
+    FuelConsumptionCreate,
+    FuelConsumptionResponse,
     FuelDecision,
     FuelIssueCancellation,
     FuelIssueCreate,
@@ -70,7 +83,6 @@ from app.modules.fuel.workflow_service import (
     add_issue_line,
     cancel_issue,
     create_adjustment,
-    create_asset,
     create_issue,
     create_receipt,
     create_request,
@@ -250,6 +262,90 @@ def register_fuel_asset(
     return create_asset(
         session, payload, actor_id=actor.id, remote_address=_remote_address(request)
     )
+
+
+@router.get("/assets/{asset_id}", response_model=FuelAssetResponse)
+def fuel_asset(
+    asset_id: UUID,
+    session: DatabaseSession,
+    actor: Annotated[
+        AuthenticatedUser,
+        Depends(
+            require_any_permission(
+                "fuel:read", "fuel:manage", "fuel:request", "fuel:review_requests"
+            )
+        ),
+    ],
+) -> FuelAsset:
+    asset = get_asset(session, asset_id)
+    if not any(
+        actor.has_permission(p) for p in ("fuel:read", "fuel:manage", "fuel:review_requests")
+    ):
+        if asset.department_id is not None and asset.department_id not in actor.department_ids:
+            _error(404, "FUEL_ASSET_NOT_FOUND", "Fuel asset was not found.")
+    return asset
+
+
+@router.patch("/assets/{asset_id}", response_model=FuelAssetResponse)
+def patch_fuel_asset(
+    asset_id: UUID,
+    payload: FuelAssetUpdate,
+    request: Request,
+    session: DatabaseSession,
+    actor: FuelManager,
+) -> FuelAsset:
+    return update_asset(
+        session, asset_id, payload, actor_id=actor.id, remote_address=_remote_address(request)
+    )
+
+
+@router.get("/assets/{asset_id}/issues", response_model=list[FuelAssetIssueHistory])
+def fuel_asset_issues(
+    asset_id: UUID,
+    session: DatabaseSession,
+    actor: FuelReader,
+    offset: Offset = 0,
+    limit: Limit = 100,
+) -> list[FuelAssetIssueHistory]:
+    return issue_history(session, asset_id, offset=offset, limit=limit)
+
+
+@router.post(
+    "/assets/{asset_id}/consumption",
+    response_model=FuelConsumptionResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+def record_asset_consumption(
+    asset_id: UUID,
+    payload: FuelConsumptionCreate,
+    request: Request,
+    session: DatabaseSession,
+    actor: FuelManager,
+) -> FuelConsumptionResponse:
+    return create_consumption(
+        session, asset_id, payload, actor_id=actor.id, remote_address=_remote_address(request)
+    )
+
+
+@router.get("/assets/{asset_id}/consumption", response_model=list[FuelConsumptionResponse])
+def fuel_asset_consumption(
+    asset_id: UUID,
+    session: DatabaseSession,
+    actor: FuelReader,
+    offset: Offset = 0,
+    limit: Limit = 100,
+) -> list[FuelConsumptionResponse]:
+    get_asset(session, asset_id)
+    measurements = session.scalars(
+        select(FuelConsumptionMeasurement)
+        .where(FuelConsumptionMeasurement.asset_id == asset_id)
+        .order_by(
+            FuelConsumptionMeasurement.period_end.desc(), FuelConsumptionMeasurement.id.desc()
+        )
+        .offset(offset)
+        .limit(limit)
+    )
+    return [consumption_response(measurement) for measurement in measurements]
 
 
 @router.get("/requests", response_model=list[FuelRequestResponse])

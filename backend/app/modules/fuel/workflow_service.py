@@ -8,6 +8,7 @@ from uuid import UUID, uuid4
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from app.modules.fuel.asset_service import get_asset, validate_asset_issue
 from app.modules.fuel.models import (
     FuelAdjustment,
     FuelAsset,
@@ -27,7 +28,6 @@ from app.modules.fuel.models import (
 )
 from app.modules.fuel.schemas import (
     FuelAdjustmentCreate,
-    FuelAssetCreate,
     FuelDecision,
     FuelIssueCreate,
     FuelIssueLineCreate,
@@ -39,34 +39,9 @@ from app.modules.fuel.schemas import (
 )
 from app.modules.fuel.service import _audit, _balance, _commit, _error, _flush, _utc, get_pump
 from app.modules.identity.dependencies import AuthenticatedUser
-from app.modules.identity.models import Department
 from app.modules.procurement.models import Supplier
 
 MovementSource = Literal["receipt_line_id", "issue_line_id", "adjustment_id", "reversal_id"]
-
-
-def create_asset(
-    session: Session, payload: FuelAssetCreate, *, actor_id: UUID, remote_address: str | None
-) -> FuelAsset:
-    if payload.department_id is not None:
-        department = session.get(Department, payload.department_id)
-        if department is None or not department.is_active:
-            _error(422, "INVALID_DEPARTMENT", "Department does not exist or is inactive.")
-    asset = FuelAsset(
-        id=uuid4(), **payload.model_dump(), created_by_id=actor_id, updated_by_id=actor_id
-    )
-    session.add(asset)
-    _audit(
-        session,
-        action="asset_created",
-        entity_type="fuel_asset",
-        entity_id=asset.id,
-        actor_id=actor_id,
-        remote_address=remote_address,
-        after=payload.model_dump(mode="json"),
-    )
-    _commit(session)
-    return asset
 
 
 def create_request(
@@ -78,7 +53,9 @@ def create_request(
 ) -> FuelRequest:
     if payload.department_id not in actor.department_ids:
         _error(403, "DEPARTMENT_SCOPE", "You can only request fuel for your own department.")
-    asset = session.get(FuelAsset, payload.asset_id)
+    asset = session.scalar(
+        select(FuelAsset).where(FuelAsset.id == payload.asset_id).with_for_update()
+    )
     fuel_type = session.get(FuelType, payload.fuel_type_id)
     if (
         asset is None
@@ -157,6 +134,8 @@ def create_issue(
     request = session.get(FuelRequest, payload.request_id)
     if request is None or request.status != "approved":
         _error(422, "FUEL_REQUEST_NOT_APPROVED", "An approved fuel request is required.")
+    asset = get_asset(session, request.asset_id, lock=True)
+    validate_asset_issue(asset, payload.odometer, payload.engine_hours)
     issue = FuelIssue(
         id=uuid4(),
         **payload.model_dump(),
@@ -247,6 +226,8 @@ def post_issue(
     )
     if request is None or request.status != "approved":
         _error(422, "FUEL_REQUEST_NOT_APPROVED", "An approved fuel request is required.")
+    asset = get_asset(session, request.asset_id, lock=True)
+    validate_asset_issue(asset, issue.odometer, issue.engine_hours)
     lines = list(
         session.scalars(
             select(FuelIssueLine)
