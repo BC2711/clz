@@ -18,6 +18,9 @@ const DashboardPage = lazy(() =>
     default: page.DashboardPage,
   })),
 )
+const FuelPage = lazy(() =>
+  import('./pages/fuel/FuelPage').then((page) => ({ default: page.FuelPage })),
+)
 const ModulePage = lazy(() =>
   import('./pages/ModulePage').then((page) => ({
     default: page.ModulePage,
@@ -241,6 +244,7 @@ function App() {
                               <Route element={<ProtectedRoute />}>
                                 <Route element={<AppLayout />}>
                                   <Route index element={<DashboardPage />} />
+                                  <Route path="/fuel/:section?" element={<FuelPage />} />
                                   <Route path="/reports" element={<ReportsPage />} />
                                   <Route path="/reports/:reportId" element={<ReportDetailPage />} />
                                   <Route path="/users" element={<AdminPage />} />
@@ -357,6 +361,7 @@ function App() {
                                     .filter(
                                       (module) =>
                                         ![
+                                          '/fuel',
                                           '/inventory',
                                           '/requisitions',
                                           '/procurement-approvals',

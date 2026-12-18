@@ -1,0 +1,95 @@
+.fuel-page {
+  min-width: 0;
+}
+
+.fuel-navigation {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin-bottom: 1.25rem;
+}
+
+.fuel-navigation__link {
+  border: 1px solid #d5e0dc;
+  border-radius: 0.5rem;
+  color: #35594b;
+  padding: 0.45rem 0.7rem;
+  text-decoration: none;
+}
+
+.fuel-navigation__link--active {
+  background: #245c43;
+  border-color: #245c43;
+  color: white;
+}
+
+.fuel-page .transaction-panel,
+.fuel-page > .workflow-field {
+  margin-bottom: 1rem;
+}
+
+.fuel-form > summary {
+  cursor: pointer;
+  padding: 0.25rem 0;
+}
+
+.fuel-form form {
+  margin-top: 1rem;
+}
+
+.fuel-form .transaction-form-grid,
+.fuel-buttons {
+  margin-bottom: 1rem;
+}
+
+.fuel-buttons,
+.fuel-pagination {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+}
+
+.fuel-pagination {
+  justify-content: flex-end;
+  margin-top: 1rem;
+}
+
+.fuel-search {
+  max-width: 24rem;
+  margin-bottom: 1rem;
+}
+
+.fuel-metrics {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr));
+  gap: 0.75rem;
+}
+
+.fuel-metric {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.fuel-metric strong {
+  font-size: 1.3rem;
+}
+
+.fuel-action {
+  display: inline-flex;
+  flex-direction: column;
+  gap: 0.3rem;
+}
+
+@media (max-width: 600px) {
+  .fuel-navigation {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    padding-bottom: 0.35rem;
+  }
+
+  .fuel-navigation__link {
+    flex: 0 0 auto;
+  }
+}

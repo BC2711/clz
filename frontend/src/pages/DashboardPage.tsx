@@ -3,6 +3,7 @@ import { useQuery } from '@tanstack/react-query'
 import {
   Boxes,
   ClipboardList,
+  Fuel,
   PackageCheck,
   ShoppingCart,
   TriangleAlert,
@@ -21,6 +22,7 @@ import { getInventoryCategories, getInventoryItems, getInventoryStores } from '.
 import { getAllOutstandingPurchaseOrders } from '../services/api/procurement'
 import { getAllRequisitions } from '../services/api/requisitions'
 import { getAllReportRows, getReportPage, type ReportFilters, type ReportRow } from '../services/api/reports'
+import { fuelApi } from '../services/api/fuel'
 
 type DashboardReportRow = ReportRow & { id: string }
 const emptyReportRows: ReportRow[] = []
@@ -51,6 +53,7 @@ export function DashboardPage() {
   const [selectedStore, setSelectedStore] = useState('')
   const [search, setSearch] = useState('')
   const canReadReports = hasPermission('stock_reports:read')
+  const canReadFuel = hasAnyPermission(['fuel:read', 'fuel:manage'])
   const canReadInventory = hasPermission('inventory:read')
   const canReadLowStock = canReadReports && hasPermission('low_stock:read')
   const canReadRequisitions = hasAnyPermission([
@@ -88,6 +91,11 @@ export function DashboardPage() {
         signal,
       ),
     enabled: canReadInventory,
+  })
+  const fuelQuery = useQuery({
+    queryKey: ['fuel', 'dashboard'],
+    queryFn: ({ signal }) => fuelApi.dashboard(signal),
+    enabled: canReadFuel,
   })
   const stockReportQuery = useQuery({
     queryKey: ['dashboard', 'current-stock', stockFilters],
@@ -256,8 +264,19 @@ export function DashboardPage() {
           description={dashboardErrors[0].message}
         />
       )}
+      {canReadFuel && fuelQuery.error && <PageState kind="error" title="Fuel dashboard unavailable" description={fuelQuery.error.message} />}
 
       <section className="dashboard-metric-grid" aria-label="Inventory summary">
+        {canReadFuel && (
+          <DashboardMetricCard
+            label="Fuel balances"
+            value={fuelQuery.data ? `${fuelQuery.data.diesel_balance_litres} / ${fuelQuery.data.petrol_balance_litres} L` : '—'}
+            detail="Diesel / petrol · current ledger"
+            href="/fuel/dashboard"
+            icon={Fuel}
+            tone="green"
+          />
+        )}
         {canReadInventory && (
           <DashboardMetricCard
             label="Total inventory items"

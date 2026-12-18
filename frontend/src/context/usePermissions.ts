@@ -135,6 +135,21 @@ export function getRoutePermissionRequirements(
     return []
   }
 
+  if (path === '/fuel' || path === '/fuel/') {
+    return ['fuel:read', 'fuel:manage', 'fuel:request', 'fuel:review_requests', 'fuel:approve_corrections']
+  }
+  if (path === '/fuel/requests') {
+    return ['fuel:request', 'fuel:review_requests', 'fuel:manage']
+  }
+  if (path === '/fuel/approvals') return ['fuel:review_requests']
+  if (path === '/fuel/adjustments' || path === '/fuel/reconciliations') {
+    return ['fuel:read', 'fuel:manage', 'fuel:approve_corrections']
+  }
+  if (path === '/fuel/types' || path === '/fuel/vehicles' || path === '/fuel/boats') {
+    return ['fuel:read', 'fuel:manage', 'fuel:request', 'fuel:review_requests']
+  }
+  if (path.startsWith('/fuel/')) return ['fuel:read', 'fuel:manage']
+
   if (path === '/reports') {
     return reportWorkspacePermissions
   }

@@ -8,6 +8,7 @@ import {
   ClipboardList,
   FileClock,
   FileText,
+  Fuel,
   DatabaseBackup,
   KeyRound,
   LayoutDashboard,
@@ -28,7 +29,7 @@ import {
   type LucideIcon,
 } from 'lucide-react'
 
-export type ModuleGroup = 'Inventory' | 'Procurement' | 'Administration'
+export type ModuleGroup = 'Inventory' | 'Fuel' | 'Procurement' | 'Administration'
 
 export interface ModuleDefinition {
   path: string
@@ -46,11 +47,19 @@ export const dashboardNavigation = {
 
 export const moduleGroups: ModuleGroup[] = [
   'Inventory',
+  'Fuel',
   'Procurement',
   'Administration',
 ]
 
 export const modules: ModuleDefinition[] = [
+  {
+    path: '/fuel',
+    title: 'Fuel Management',
+    description: 'Manage fuel storage, requests, dispensing and reporting.',
+    group: 'Fuel',
+    icon: Fuel,
+  },
   {
     path: '/inventory',
     title: 'Inventory',

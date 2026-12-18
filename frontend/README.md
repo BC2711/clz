@@ -57,6 +57,8 @@ set that variable in `backend/.env` if you use a different frontend origin.
 - `src/pages/stock-adjustments/` contains adjustment preparation, review,
   approval/posting, register, and history screens.
 - `src/pages/reports/` contains the report directory and filtered report views.
+- `src/pages/fuel/` contains the integrated fuel workspace, operational forms,
+  dashboards, reports, and transaction history.
 - `src/pages/admin/` connects supported user, inventory catalog, inventory
   settings, and audit-log screens. Pages without a corresponding backend route
   are explicitly marked as unavailable instead of using fake persistence.
@@ -68,6 +70,8 @@ set that variable in `backend/.env` if you use a different frontend origin.
   role for existing demo UI controls.
 - `src/services/api/stockOperations.ts` contains the return, transfer,
   quarantine, disposal, history, and stock-ledger API contracts.
+- `src/services/api/fuel.ts` connects the fuel workspace to the fuel API and
+  downloads server-generated reports.
 - `src/services/api/adminUsers.ts` and `auditLogs.ts` cover account
   administration and persisted audit-log search/export.
 - `src/data/` contains navigation definitions and explicitly illustrative
@@ -140,6 +144,24 @@ limited to issued quantities because department-held balances are not present
 in the sample data. Store filters are omitted where the source records do not
 contain a store field. Pending receipts remain distinguishable from confirmed
 receipts; reports do not imply unconfirmed stock movements.
+
+The Fuel Management navigation opens `/fuel` and its dashboard, types, drums,
+pumps, assignments, receipts, requests, approvals, issuing, vehicle and boat
+registers, reconciliations, adjustments, reports, and history sections. These
+screens require the fuel backend and its migrations and seed data. Navigation
+and actions use the account's fuel permissions; user activity reports also
+require audit-log permissions. Supplier selection uses the existing supplier
+catalog when authorized, otherwise an existing supplier ID must be entered.
+Approvals and corrections remain subject to the backend's separation-of-duties
+checks. A reconciliation captures a fresh ledger snapshot before counting;
+stock changes only through an approved adjustment. Dispensing drafts must be
+explicitly posted, and manual measurements require a reason. Meter timestamps
+include seconds and can be set to the current time explicitly.
+
+Fuel reports are calculated by the backend, distinguish measured consumption
+from fuel issued, and export the selected page as CSV, Excel, or PDF. The local
+page search does not filter downloads. Report and transaction tables support
+pagination; page-local search is labeled accordingly.
 
 Routes `/users`, `/stores`, `/categories`, `/units`, `/bin-locations`,
 `/settings`, and `/audit-logs` connect to backend account, inventory catalog,
