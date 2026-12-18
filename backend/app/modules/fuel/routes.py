@@ -28,8 +28,11 @@ from app.modules.fuel.schemas import (
     FuelAssignmentClose,
     FuelAssignmentCreate,
     FuelDecision,
+    FuelIssueCancellation,
     FuelIssueCreate,
+    FuelIssueDetail,
     FuelIssueLineCreate,
+    FuelIssueLineDetail,
     FuelIssueLineResponse,
     FuelIssueResponse,
     FuelMeterReadingCreate,
@@ -65,6 +68,7 @@ from app.modules.fuel.service import (
 )
 from app.modules.fuel.workflow_service import (
     add_issue_line,
+    cancel_issue,
     create_adjustment,
     create_asset,
     create_issue,
@@ -336,6 +340,45 @@ def fuel_issues(
     )
 
 
+@router.get("/issues/{issue_id}", response_model=FuelIssueDetail)
+def fuel_issue(issue_id: UUID, session: DatabaseSession, actor: FuelReader) -> FuelIssueDetail:
+    issue = session.get(FuelIssue, issue_id)
+    if issue is None:
+        _error(404, "FUEL_ISSUE_NOT_FOUND", "Fuel issue was not found.")
+    fuel_request = session.get(FuelRequest, issue.request_id)
+    if fuel_request is None:
+        _error(409, "FUEL_REQUEST_NOT_FOUND", "The issue's fuel request was not found.")
+    lines = session.execute(
+        select(FuelIssueLine, FuelPumpAssignment.pump_id)
+        .outerjoin(FuelPumpAssignment, FuelPumpAssignment.id == FuelIssueLine.pump_assignment_id)
+        .where(FuelIssueLine.issue_id == issue.id)
+        .order_by(FuelIssueLine.line_number)
+    ).all()
+    readings = list(
+        session.scalars(
+            select(FuelMeterReading)
+            .where(FuelMeterReading.issue_line_id.in_([line.id for line, _ in lines]))
+            .order_by(FuelMeterReading.read_at, FuelMeterReading.id)
+        )
+    )
+    return FuelIssueDetail(
+        **FuelIssueResponse.model_validate(issue).model_dump(),
+        request=FuelRequestResponse.model_validate(fuel_request),
+        lines=[
+            FuelIssueLineDetail(
+                **FuelIssueLineResponse.model_validate(line).model_dump(),
+                pump_id=pump_id,
+                readings=[
+                    FuelMeterReadingResponse.model_validate(reading)
+                    for reading in readings
+                    if reading.issue_line_id == line.id
+                ],
+            )
+            for line, pump_id in lines
+        ],
+    )
+
+
 @router.get("/issues/{issue_id}/lines", response_model=list[FuelIssueLineResponse])
 def fuel_issue_lines(
     issue_id: UUID, session: DatabaseSession, actor: FuelReader
@@ -371,6 +414,23 @@ def post_fuel_issue(
     issue_id: UUID, request: Request, session: DatabaseSession, actor: FuelManager
 ) -> FuelIssue:
     return post_issue(session, issue_id, actor_id=actor.id, remote_address=_remote_address(request))
+
+
+@router.post("/issues/{issue_id}/cancel", response_model=FuelIssueResponse)
+def cancel_fuel_issue(
+    issue_id: UUID,
+    payload: FuelIssueCancellation,
+    request: Request,
+    session: DatabaseSession,
+    actor: FuelManager,
+) -> FuelIssue:
+    return cancel_issue(
+        session,
+        issue_id,
+        payload.reason,
+        actor_id=actor.id,
+        remote_address=_remote_address(request),
+    )
 
 
 @router.post(

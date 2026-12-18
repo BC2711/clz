@@ -118,6 +118,7 @@ class FuelIssueCreate(FuelSchema):
     reference: Code
     client_transaction_id: UUID | None = None
     request_id: UUID
+    driver_or_operator: Annotated[str, Field(min_length=1, max_length=200, pattern=r".*\S.*")]
     odometer: Litres | None = None
     engine_hours: Litres | None = None
 
@@ -277,6 +278,7 @@ class FuelRequestResponse(FuelRequestCreate):
 
 class FuelIssueResponse(FuelIssueCreate):
     id: UUID
+    driver_or_operator: str | None
     issued_by_id: UUID | None
     issued_at: datetime | None
     status: Literal["draft", "posted", "cancelled"]
@@ -287,6 +289,8 @@ class FuelIssueLineResponse(FuelIssueLineCreate):
     id: UUID
     issue_id: UUID
     recorded_by_id: UUID
+    meter_type_snapshot: Literal["unknown", "cumulative", "resettable"] | None
+    meter_version_snapshot: int | None
 
 
 class FuelMeterReadingResponse(FuelSchema):
@@ -301,6 +305,20 @@ class FuelMeterReadingResponse(FuelSchema):
     meter_type_snapshot: Literal["unknown", "cumulative", "resettable"]
     meter_version: int
     delta_litres: Decimal | None
+
+
+class FuelIssueLineDetail(FuelIssueLineResponse):
+    pump_id: UUID | None
+    readings: list[FuelMeterReadingResponse]
+
+
+class FuelIssueDetail(FuelIssueResponse):
+    request: FuelRequestResponse
+    lines: list[FuelIssueLineDetail]
+
+
+class FuelIssueCancellation(FuelSchema):
+    reason: Reason
 
 
 class FuelStorageRegister(FuelSchema):

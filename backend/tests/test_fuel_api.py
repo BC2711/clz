@@ -325,6 +325,16 @@ def test_request_approval_and_issue_enforce_remaining_quantity(fuel_api) -> None
     admin = _headers(client, RoleCode.SYSTEM_ADMINISTRATOR)
     requester = _headers(client, RoleCode.DEPARTMENT_USER)
     drum = _storage(client, stores, ids["diesel"], "ISSUE-DRUM")
+    pump = _pump(client, stores, "ISSUE-PUMP", "unknown")
+    assignment = client.post(
+        f"/api/v1/fuel/pumps/{pump['id']}/assignments",
+        headers=stores,
+        json={
+            "storage_unit_id": drum["id"],
+            "starts_at": (datetime.now(UTC) - timedelta(hours=1)).isoformat(),
+        },
+    )
+    assert assignment.status_code == 201, assignment.text
     asset = client.post(
         "/api/v1/fuel/assets",
         headers=stores,
@@ -379,19 +389,45 @@ def test_request_approval_and_issue_enforce_remaining_quantity(fuel_api) -> None
         ).status_code
         == 200
     )
+    assert (
+        client.post(
+            "/api/v1/fuel/issues",
+            headers=stores,
+            json={"reference": "MISSING-DRIVER", "request_id": request_id},
+        ).status_code
+        == 422
+    )
     for index, (quantity, status_code) in enumerate((("5", 200), ("3", 409)), 1):
         issue = client.post(
             "/api/v1/fuel/issues",
             headers=stores,
-            json={"reference": f"ISSUE-{index}", "request_id": request_id},
+            json={
+                "reference": f"ISSUE-{index}",
+                "request_id": request_id,
+                "driver_or_operator": "Operator",
+            },
         )
         assert issue.status_code == 201, issue.text
         issue_id = issue.json()["id"]
+        if index == 1:
+            missing_pump = client.post(
+                f"/api/v1/fuel/issues/{issue_id}/lines",
+                headers=stores,
+                json={
+                    "storage_unit_id": drum["id"],
+                    "line_number": 1,
+                    "litres": quantity,
+                    "measurement_method": "manual",
+                    "manual_reason": "Manual measure",
+                },
+            )
+            assert missing_pump.status_code == 422
         line = client.post(
             f"/api/v1/fuel/issues/{issue_id}/lines",
             headers=stores,
             json={
                 "storage_unit_id": drum["id"],
+                "pump_assignment_id": assignment.json()["id"],
                 "line_number": 1,
                 "litres": quantity,
                 "measurement_method": "manual",
@@ -399,8 +435,30 @@ def test_request_approval_and_issue_enforce_remaining_quantity(fuel_api) -> None
             },
         )
         assert line.status_code == 201, line.text
+        if index == 1:
+            assert (
+                client.patch(
+                    f"/api/v1/fuel/pumps/{pump['id']}", headers=stores, json={"is_active": False}
+                ).status_code
+                == 200
+            )
+            assert (
+                client.post(f"/api/v1/fuel/issues/{issue_id}/post", headers=stores).status_code
+                == 422
+            )
+            assert (
+                client.patch(
+                    f"/api/v1/fuel/pumps/{pump['id']}", headers=stores, json={"is_active": True}
+                ).status_code
+                == 200
+            )
         posted = client.post(f"/api/v1/fuel/issues/{issue_id}/post", headers=stores)
         assert posted.status_code == status_code, posted.text
+        if index == 1:
+            assert (
+                client.post(f"/api/v1/fuel/issues/{issue_id}/post", headers=stores).status_code
+                == 409
+            )
     detail = client.get(f"/api/v1/fuel/storage-units/{drum['id']}", headers=stores)
     assert Decimal(detail.json()["balance_litres"]) == Decimal("15")
     history = client.get(
@@ -422,6 +480,177 @@ def test_request_approval_and_issue_enforce_remaining_quantity(fuel_api) -> None
         == 200
     )
     assert client.post(f"/api/v1/fuel/issues/{issue_id}/post", headers=stores).status_code == 200
+
+
+def test_resettable_dispensing_details_and_draft_cancellation(fuel_api) -> None:
+    client, engine, ids = fuel_api
+    stores = _headers(client)
+    admin = _headers(client, RoleCode.SYSTEM_ADMINISTRATOR)
+    unit = _storage(client, stores, ids["diesel"], "RESET-DRUM")
+    pump = _pump(client, stores, "RESET-PUMP", "resettable")
+    start = datetime.now(UTC) - timedelta(hours=1)
+    assignment = client.post(
+        f"/api/v1/fuel/pumps/{pump['id']}/assignments",
+        headers=stores,
+        json={"storage_unit_id": unit["id"], "starts_at": start.isoformat()},
+    )
+    assert assignment.status_code == 201, assignment.text
+    with Session(engine) as session:
+        asset = FuelAsset(code="RESET-VEHICLE", name="Vehicle", asset_type="vehicle")
+        session.add(asset)
+        session.flush()
+        request = FuelRequest(
+            reference="RESET-REQUEST",
+            department_id=ids["department"],
+            asset_id=asset.id,
+            fuel_type_id=ids["diesel"],
+            requested_by_id=ids["department_user"],
+            litres_requested=Decimal("20"),
+            destination="Depot",
+            purpose="Test",
+            required_date=start.date(),
+            status="approved",
+            decided_by_id=ids["system_administrator"],
+            decided_at=start,
+        )
+        session.add(request)
+        session.commit()
+        request_id = str(request.id)
+    opening = client.post(
+        "/api/v1/fuel/adjustments",
+        headers=stores,
+        json={
+            "reference": "RESET-OPEN",
+            "storage_unit_id": unit["id"],
+            "adjustment_type": "opening",
+            "litres_delta": "15",
+            "reason": "Initial count",
+        },
+    ).json()
+    assert (
+        client.post(
+            f"/api/v1/fuel/adjustments/{opening['id']}/decision",
+            headers=admin,
+            json={"decision": "approved"},
+        ).status_code
+        == 200
+    )
+
+    def create_line(reference: str, quantity: str) -> tuple[str, str]:
+        issue = client.post(
+            "/api/v1/fuel/issues",
+            headers=stores,
+            json={
+                "reference": reference,
+                "request_id": request_id,
+                "driver_or_operator": "Boat operator",
+            },
+        )
+        assert issue.status_code == 201, issue.text
+        issue_id = issue.json()["id"]
+        line = client.post(
+            f"/api/v1/fuel/issues/{issue_id}/lines",
+            headers=stores,
+            json={
+                "storage_unit_id": unit["id"],
+                "pump_assignment_id": assignment.json()["id"],
+                "line_number": 1,
+                "litres": quantity,
+                "measurement_method": "meter",
+            },
+        )
+        assert line.status_code == 201, line.text
+        return issue_id, line.json()["id"]
+
+    first_issue, first_line = create_line("RESET-ISSUE-1", "3")
+    reading_path = f"/api/v1/fuel/pumps/{pump['id']}/readings"
+    reading = {
+        "pump_assignment_id": assignment.json()["id"],
+        "issue_line_id": first_line,
+        "reading_type": "closing",
+        "reading": "4",
+        "read_at": (start + timedelta(minutes=1)).isoformat(),
+    }
+    assert client.post(reading_path, headers=stores, json=reading).status_code == 422
+    reading["reading"] = "3"
+    result = client.post(reading_path, headers=stores, json=reading)
+    assert result.status_code == 201, result.text
+    assert Decimal(result.json()["delta_litres"]) == 3
+    posted = client.post(f"/api/v1/fuel/issues/{first_issue}/post", headers=stores)
+    assert posted.status_code == 200, posted.text
+    detail = client.get(f"/api/v1/fuel/issues/{first_issue}", headers=stores)
+    assert detail.status_code == 200, detail.text
+    body = detail.json()
+    assert body["driver_or_operator"] == "Boat operator"
+    assert body["request"]["reference"] == "RESET-REQUEST"
+    assert body["request"]["decided_by_id"] == str(ids["system_administrator"])
+    assert body["lines"][0]["pump_id"] == pump["id"]
+    assert body["lines"][0]["meter_type_snapshot"] == "resettable"
+    assert Decimal(body["lines"][0]["readings"][0]["reading"]) == 3
+    assert client.post(f"/api/v1/fuel/issues/{first_issue}/post", headers=stores).status_code == 409
+    assert (
+        client.post(
+            f"/api/v1/fuel/issues/{first_issue}/cancel", headers=stores, json={"reason": "Mistake"}
+        ).status_code
+        == 409
+    )
+
+    second_issue, second_line = create_line("RESET-ISSUE-2", "2")
+    reading.update(
+        {
+            "issue_line_id": second_line,
+            "reading": "2",
+            "read_at": (start + timedelta(minutes=2)).isoformat(),
+        }
+    )
+    assert client.post(reading_path, headers=stores, json=reading).status_code == 201
+    assert (
+        client.post(f"/api/v1/fuel/issues/{second_issue}/post", headers=stores).status_code == 200
+    )
+    assert (
+        Decimal(
+            client.get(f"/api/v1/fuel/storage-units/{unit['id']}", headers=stores).json()[
+                "balance_litres"
+            ]
+        )
+        == 10
+    )
+
+    third_issue, third_line = create_line("RESET-ISSUE-3", "14")
+    reading.update(
+        {
+            "issue_line_id": third_line,
+            "reading": "14",
+            "read_at": (start + timedelta(minutes=3)).isoformat(),
+        }
+    )
+    assert client.post(reading_path, headers=stores, json=reading).status_code == 201
+    assert client.post(f"/api/v1/fuel/issues/{third_issue}/post", headers=stores).status_code == 409
+    cancelled = client.post(
+        f"/api/v1/fuel/issues/{third_issue}/cancel",
+        headers=stores,
+        json={"reason": "Insufficient fuel"},
+    )
+    assert cancelled.status_code == 200 and cancelled.json()["status"] == "cancelled"
+    assert client.post(f"/api/v1/fuel/issues/{third_issue}/post", headers=stores).status_code == 409
+    after_cancel = client.post(reading_path, headers=stores, json=reading)
+    assert after_cancel.status_code == 422
+    assert after_cancel.json()["error"]["code"] == "INVALID_METER_ISSUE"
+    assert (
+        Decimal(
+            client.get(f"/api/v1/fuel/storage-units/{unit['id']}", headers=stores).json()[
+                "balance_litres"
+            ]
+        )
+        == 10
+    )
+    with Session(engine) as session:
+        audit = session.scalar(
+            select(AuditLog).where(
+                AuditLog.entity_id == UUID(third_issue), AuditLog.action == "fuel.issue_cancelled"
+            )
+        )
+        assert audit is not None and audit.after_data["reason"] == "Insufficient fuel"
 
 
 def test_fuel_request_review_authorization_history_and_notifications(fuel_api) -> None:
@@ -583,7 +812,11 @@ def test_fuel_request_review_authorization_history_and_notifications(fuel_api) -
         client.post(
             "/api/v1/fuel/issues",
             headers=stores,
-            json={"reference": "INVALID-ISSUE", "request_id": rejected_id},
+            json={
+                "reference": "INVALID-ISSUE",
+                "request_id": rejected_id,
+                "driver_or_operator": "Operator",
+            },
         ).status_code
         == 422
     )
@@ -717,7 +950,7 @@ def test_meter_issue_readings_match_litres_and_reject_inactive_pump(fuel_api) ->
     client, engine, ids = fuel_api
     headers = _headers(client)
     unit = _storage(client, headers, ids["diesel"], "D1")
-    pump = _pump(client, headers, "PUMP-1", "resettable")
+    pump = _pump(client, headers, "PUMP-1", "cumulative")
     start = datetime.now(UTC) - timedelta(hours=1)
     assignment = client.post(
         f"/api/v1/fuel/pumps/{pump['id']}/assignments",

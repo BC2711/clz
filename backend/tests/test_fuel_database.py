@@ -36,13 +36,16 @@ from app.modules.fuel.schemas import (
     FuelDecision,
     FuelIssueCreate,
     FuelIssueLineCreate,
+    FuelMeterReadingCreate,
     FuelPumpAssignmentCreate,
     FuelReceiptCreate,
     FuelReversalCreate,
     FuelStorageUnitCreate,
 )
+from app.modules.fuel.service import record_reading
 from app.modules.fuel.workflow_service import (
     add_issue_line,
+    cancel_issue,
     create_adjustment,
     create_issue,
     create_receipt,
@@ -691,9 +694,21 @@ def test_postgres_services_post_opening_issue_and_reversal(pg_engine) -> None:
             actor_id=approver.id,
             remote_address=None,
         )
+        pump = FuelPump(code=uuid.uuid4().hex, meter_type="unknown")
+        session.add(pump)
+        session.flush()
+        assignment = FuelPumpAssignment(
+            pump_id=pump.id,
+            storage_unit_id=storage.id,
+            starts_at=datetime.now(UTC) - timedelta(hours=1),
+        )
+        session.add(assignment)
+        session.commit()
         issue = create_issue(
             session,
-            FuelIssueCreate(reference=uuid.uuid4().hex, request_id=request.id),
+            FuelIssueCreate(
+                reference=uuid.uuid4().hex, request_id=request.id, driver_or_operator="Operator"
+            ),
             actor_id=user.id,
             remote_address=None,
         )
@@ -702,6 +717,7 @@ def test_postgres_services_post_opening_issue_and_reversal(pg_engine) -> None:
             issue.id,
             FuelIssueLineCreate(
                 storage_unit_id=storage.id,
+                pump_assignment_id=assignment.id,
                 line_number=1,
                 litres=5,
                 measurement_method="manual",
@@ -735,6 +751,67 @@ def test_postgres_services_post_opening_issue_and_reversal(pg_engine) -> None:
             select(FuelStockMovement).where(FuelStockMovement.reversal_id == reversal.id)
         )
         assert result is not None and result.previous_balance == 5 and result.new_balance == 10
+        cumulative = FuelPump(code=uuid.uuid4().hex, meter_type="cumulative")
+        session.add(cumulative)
+        session.flush()
+        start = datetime.now(UTC) - timedelta(hours=1)
+        metered_assignment = FuelPumpAssignment(
+            pump_id=cumulative.id, storage_unit_id=storage.id, starts_at=start
+        )
+        session.add(metered_assignment)
+        session.commit()
+        metered_issue = create_issue(
+            session,
+            FuelIssueCreate(
+                reference=uuid.uuid4().hex, request_id=request.id, driver_or_operator="Operator"
+            ),
+            actor_id=user.id,
+            remote_address=None,
+        )
+        metered_line = add_issue_line(
+            session,
+            metered_issue.id,
+            FuelIssueLineCreate(
+                storage_unit_id=storage.id,
+                pump_assignment_id=metered_assignment.id,
+                line_number=1,
+                litres=5,
+                measurement_method="meter",
+            ),
+            actor_id=user.id,
+            remote_address=None,
+        )
+        for reading_type, value, minute in (("opening", 100, 1), ("closing", 105, 2)):
+            record_reading(
+                session,
+                cumulative.id,
+                FuelMeterReadingCreate(
+                    pump_assignment_id=metered_assignment.id,
+                    issue_line_id=metered_line.id,
+                    reading_type=reading_type,
+                    reading=value,
+                    read_at=start + timedelta(minutes=minute),
+                ),
+                actor_id=user.id,
+                remote_address=None,
+            )
+        assert post_issue(
+            session, metered_issue.id, actor_id=user.id, remote_address=None
+        ).status == ("posted")
+        with pytest.raises(DBAPIError, match="Finalized fuel documents"), session.begin_nested():
+            session.execute(
+                text("UPDATE fuel_issues SET driver_or_operator = 'Changed' WHERE id = :id"),
+                {"id": metered_issue.id},
+            )
+        with pytest.raises(DBAPIError, match="Finalized fuel documents"), session.begin_nested():
+            session.execute(
+                text("DELETE FROM fuel_issues WHERE id = :id"), {"id": metered_issue.id}
+            )
+        with pytest.raises(DBAPIError, match="Posted fuel issue lines"), session.begin_nested():
+            session.execute(
+                text("UPDATE fuel_issue_lines SET litres = 1 WHERE id = :id"),
+                {"id": metered_line.id},
+            )
 
 
 def test_postgres_concurrent_fuel_request_decisions_are_serialized(pg_engine) -> None:
@@ -794,3 +871,172 @@ def test_postgres_concurrent_fuel_request_decisions_are_serialized(pg_engine) ->
             )
         )
         assert len(decisions) == 1
+
+
+def test_postgres_resettable_issues_are_atomic_and_enforce_approved_quantity(pg_engine) -> None:
+    with Session(pg_engine, expire_on_commit=False) as session:
+        user, storage = _setup_storage(session)
+        _receipt(session, user, storage, "20")
+        department = Department(code=uuid.uuid4().hex, name="Test")
+        asset = FuelAsset(code=uuid.uuid4().hex, name="Vehicle", asset_type="vehicle")
+        session.add_all([department, asset])
+        session.flush()
+        now = datetime.now(UTC)
+        request = FuelRequest(
+            reference=uuid.uuid4().hex,
+            department_id=department.id,
+            asset_id=asset.id,
+            fuel_type_id=storage.fuel_type_id,
+            requested_by_id=user.id,
+            litres_requested=5,
+            destination="Depot",
+            purpose="Test",
+            required_date=now.date(),
+            status="approved",
+            decided_by_id=user.id,
+            decided_at=now,
+        )
+        pumps = [FuelPump(code=uuid.uuid4().hex, meter_type="resettable") for _ in range(2)]
+        session.add_all([request, *pumps])
+        session.flush()
+        assignments = [
+            FuelPumpAssignment(
+                pump_id=pump.id, storage_unit_id=storage.id, starts_at=now - timedelta(hours=1)
+            )
+            for pump in pumps
+        ]
+        session.add_all(assignments)
+        session.commit()
+        issue_ids = []
+        for index, (pump, assignment) in enumerate(zip(pumps, assignments, strict=True)):
+            issue = create_issue(
+                session,
+                FuelIssueCreate(
+                    reference=uuid.uuid4().hex, request_id=request.id, driver_or_operator="Operator"
+                ),
+                actor_id=user.id,
+                remote_address=None,
+            )
+            line = add_issue_line(
+                session,
+                issue.id,
+                FuelIssueLineCreate(
+                    storage_unit_id=storage.id,
+                    pump_assignment_id=assignment.id,
+                    line_number=1,
+                    litres=3,
+                    measurement_method="meter",
+                ),
+                actor_id=user.id,
+                remote_address=None,
+            )
+            reading = record_reading(
+                session,
+                pump.id,
+                FuelMeterReadingCreate(
+                    pump_assignment_id=assignment.id,
+                    issue_line_id=line.id,
+                    reading_type="closing",
+                    reading=3,
+                    read_at=now - timedelta(minutes=index + 1),
+                ),
+                actor_id=user.id,
+                remote_address=None,
+            )
+            assert reading.delta_litres == 3
+            issue_ids.append(issue.id)
+        user_id, storage_id, request_id = user.id, storage.id, request.id
+        pump_id, assignment_id = pumps[0].id, assignments[0].id
+    barrier = Barrier(2)
+
+    def post(issue_id: uuid.UUID) -> str:
+        with Session(pg_engine, expire_on_commit=False) as session:
+            barrier.wait(timeout=10)
+            try:
+                post_issue(session, issue_id, actor_id=user_id, remote_address=None)
+                return "posted"
+            except HTTPException as exc:
+                assert exc.status_code == 409
+                return "conflict"
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert sorted(pool.map(post, issue_ids)) == ["conflict", "posted"]
+    with Session(pg_engine) as session:
+        movements = list(
+            session.scalars(
+                select(FuelStockMovement).where(
+                    FuelStockMovement.storage_unit_id == storage_id,
+                    FuelStockMovement.issue_line_id.is_not(None),
+                )
+            )
+        )
+        assert len(movements) == 1
+        assert movements[0].previous_balance == 20
+        assert movements[0].new_balance == 17
+        assert sorted(
+            session.scalars(select(FuelIssue.status).where(FuelIssue.id.in_(issue_ids)))
+        ) == ["draft", "posted"]
+    with Session(pg_engine, expire_on_commit=False) as session:
+        issue = create_issue(
+            session,
+            FuelIssueCreate(
+                reference=uuid.uuid4().hex, request_id=request_id, driver_or_operator="Operator"
+            ),
+            actor_id=user_id,
+            remote_address=None,
+        )
+        line = add_issue_line(
+            session,
+            issue.id,
+            FuelIssueLineCreate(
+                storage_unit_id=storage_id,
+                pump_assignment_id=assignment_id,
+                line_number=1,
+                litres=1,
+                measurement_method="meter",
+            ),
+            actor_id=user_id,
+            remote_address=None,
+        )
+        issue_id, line_id = issue.id, line.id
+    cancellation_barrier = Barrier(2)
+
+    def cancel_or_read(action: str) -> str:
+        with Session(pg_engine, expire_on_commit=False) as session:
+            cancellation_barrier.wait(timeout=10)
+            if action == "cancel":
+                cancel_issue(session, issue_id, "Cancelled", actor_id=user_id, remote_address=None)
+                return "cancelled"
+            try:
+                record_reading(
+                    session,
+                    pump_id,
+                    FuelMeterReadingCreate(
+                        pump_assignment_id=assignment_id,
+                        issue_line_id=line_id,
+                        reading_type="closing",
+                        reading=1,
+                        read_at=datetime.now(UTC) - timedelta(seconds=1),
+                    ),
+                    actor_id=user_id,
+                    remote_address=None,
+                )
+                return "recorded"
+            except HTTPException as exc:
+                assert exc.status_code == 422
+                return "rejected"
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        outcomes = list(pool.map(cancel_or_read, ("cancel", "read")))
+    assert outcomes[0] == "cancelled"
+    assert outcomes[1] in {"recorded", "rejected"}
+    with Session(pg_engine) as session:
+        assert session.get(FuelIssue, issue_id).status == "cancelled"
+        count = len(
+            list(
+                session.scalars(
+                    select(FuelMeterReading).where(FuelMeterReading.issue_line_id == line_id)
+                )
+            )
+        )
+        assert count == (1 if outcomes[1] == "recorded" else 0)

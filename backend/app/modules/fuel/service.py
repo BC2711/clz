@@ -448,6 +448,23 @@ def record_reading(
     actor_id: UUID,
     remote_address: str | None,
 ) -> FuelMeterReading:
+    line = None
+    if payload.issue_line_id is not None:
+        line = session.get(FuelIssueLine, payload.issue_line_id)
+        issue = (
+            session.scalar(select(FuelIssue).where(FuelIssue.id == line.issue_id).with_for_update())
+            if line is not None
+            else None
+        )
+        if (
+            line is None
+            or issue is None
+            or issue.status != "draft"
+            or line.pump_assignment_id != payload.pump_assignment_id
+            or line.measurement_method != "meter"
+            or payload.reading_type == "reset"
+        ):
+            _error(422, "INVALID_METER_ISSUE", "Reading must match a draft metered issue line.")
     pump = get_pump(session, pump_id, lock=True)
     assignment = session.scalar(
         select(FuelPumpAssignment).where(
@@ -475,6 +492,8 @@ def record_reading(
     )
     if latest is not None and payload.read_at <= _utc(latest.read_at):
         _error(422, "READING_OUT_OF_ORDER", "Readings must be recorded in chronological order.")
+    if line is not None and pump.meter_type == "resettable" and payload.reading_type != "closing":
+        _error(422, "INVALID_METER_ISSUE", "Resettable issues require a volume reading.")
     delta: Decimal | None = None
     comparable = (
         latest is not None
@@ -482,28 +501,23 @@ def record_reading(
         and latest.meter_type_snapshot == pump.meter_type
         and pump.meter_type != "unknown"
     )
-    if comparable and latest is not None and payload.reading_type != "reset":
+    if line is not None and pump.meter_type == "resettable":
+        delta = payload.reading
+    elif comparable and latest is not None and payload.reading_type != "reset":
         if payload.reading < latest.reading:
             _error(422, "METER_RESET_REQUIRED", "A lower reading requires a recorded reset.")
         delta = payload.reading - latest.reading
-    if payload.issue_line_id is not None:
-        line = session.get(FuelIssueLine, payload.issue_line_id)
-        issue = session.get(FuelIssue, line.issue_id) if line is not None else None
-        if (
-            line is None
-            or issue is None
-            or issue.status != "draft"
-            or line.pump_assignment_id != assignment.id
-            or line.measurement_method != "meter"
-            or payload.reading_type == "reset"
-        ):
-            _error(422, "INVALID_METER_ISSUE", "Reading must match a draft metered issue line.")
+    if line is not None:
         if payload.reading_type == "closing" and (
-            latest is None
-            or latest.issue_line_id != payload.issue_line_id
-            or latest.reading_type != "opening"
-            or delta is None
-            or delta != line.litres
+            delta != line.litres
+            or (
+                pump.meter_type == "cumulative"
+                and (
+                    latest is None
+                    or latest.issue_line_id != payload.issue_line_id
+                    or latest.reading_type != "opening"
+                )
+            )
         ):
             _error(422, "INVALID_METER_CALCULATION", "Closing reading must match issued litres.")
     reading = FuelMeterReading(

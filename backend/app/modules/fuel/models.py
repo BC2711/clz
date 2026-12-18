@@ -252,6 +252,7 @@ class FuelIssue(AuditedEntity):
     request_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("fuel_requests.id", ondelete="RESTRICT"), nullable=False, index=True
     )
+    driver_or_operator: Mapped[str | None] = mapped_column(String(200))
     issued_by_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("users.id", ondelete="RESTRICT"), index=True
     )
@@ -285,6 +286,15 @@ class FuelIssueLine(AuditedEntity):
             "measurement_method != 'meter' OR pump_assignment_id IS NOT NULL",
             name="meter_assignment_required",
         ),
+        CheckConstraint(
+            "meter_type_snapshot IS NULL OR "
+            "meter_type_snapshot IN ('unknown', 'cumulative', 'resettable')",
+            name="meter_type_snapshot_valid",
+        ),
+        CheckConstraint(
+            "meter_version_snapshot IS NULL OR meter_version_snapshot >= 0",
+            name="meter_version_snapshot_nonnegative",
+        ),
     )
 
     issue_id: Mapped[uuid.UUID] = mapped_column(
@@ -298,6 +308,8 @@ class FuelIssueLine(AuditedEntity):
     litres: Mapped[Decimal] = mapped_column(Numeric(20, 6), nullable=False)
     measurement_method: Mapped[str] = mapped_column(String(20), nullable=False)
     manual_reason: Mapped[str | None] = mapped_column(Text)
+    meter_type_snapshot: Mapped[str | None] = mapped_column(String(20))
+    meter_version_snapshot: Mapped[int | None] = mapped_column()
     recorded_by_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("users.id", ondelete="RESTRICT"), nullable=False, index=True
     )

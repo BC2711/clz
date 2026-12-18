@@ -37,7 +37,7 @@ from app.modules.fuel.schemas import (
     FuelRequestCreate,
     FuelReversalCreate,
 )
-from app.modules.fuel.service import _audit, _balance, _commit, _error, _flush, _utc
+from app.modules.fuel.service import _audit, _balance, _commit, _error, _flush, _utc, get_pump
 from app.modules.identity.dependencies import AuthenticatedUser
 from app.modules.identity.models import Department
 from app.modules.procurement.models import Supplier
@@ -201,16 +201,22 @@ def add_issue_line(
         _error(409, "FUEL_ISSUE_FINALIZED", "Only draft issues may be edited.")
     request = session.get(FuelRequest, issue.request_id)
     assert request is not None
+    if payload.pump_assignment_id is None:
+        _error(422, "INVALID_FUEL_ASSIGNMENT", "A pump assignment is required for dispensing.")
+    assignment = session.get(FuelPumpAssignment, payload.pump_assignment_id)
+    if assignment is None or assignment.storage_unit_id != payload.storage_unit_id:
+        _error(422, "INVALID_FUEL_ASSIGNMENT", "Pump assignment must match the drum.")
+    pump = get_pump(session, assignment.pump_id, lock=True)
     _lock_storage_units(session, {payload.storage_unit_id}, request.fuel_type_id)
-    if payload.pump_assignment_id is not None:
-        assignment = session.get(FuelPumpAssignment, payload.pump_assignment_id)
-        if assignment is None or assignment.storage_unit_id != payload.storage_unit_id:
-            _error(422, "INVALID_FUEL_ASSIGNMENT", "Pump assignment must match the drum.")
+    if not pump.is_active:
+        _error(422, "INACTIVE_FUEL_EQUIPMENT", "Pump must be active.")
     line = FuelIssueLine(
         id=uuid4(),
         issue_id=issue.id,
         **payload.model_dump(),
         recorded_by_id=actor_id,
+        meter_type_snapshot=pump.meter_type,
+        meter_version_snapshot=pump.meter_version,
         created_by_id=actor_id,
         updated_by_id=actor_id,
     )
@@ -234,6 +240,8 @@ def post_issue(
     issue = _issue(session, issue_id, lock=True)
     if issue.status != "draft":
         _error(409, "FUEL_ISSUE_FINALIZED", "Only draft issues may be posted.")
+    if not (issue.driver_or_operator or "").strip():
+        _error(422, "FUEL_OPERATOR_REQUIRED", "The driver or operator must be recorded.")
     request = session.scalar(
         select(FuelRequest).where(FuelRequest.id == issue.request_id).with_for_update()
     )
@@ -285,16 +293,23 @@ def post_issue(
     )
     now = datetime.now(UTC)
     for line in lines:
-        if line.pump_assignment_id is not None:
-            assignment = assignments.get(line.pump_assignment_id)
-            if (
-                assignment is None
-                or assignment.storage_unit_id != line.storage_unit_id
-                or not pumps[assignment.pump_id].is_active
-                or now < _utc(assignment.starts_at)
-                or (assignment.ends_at is not None and now >= _utc(assignment.ends_at))
-            ):
-                _error(422, "INVALID_FUEL_ASSIGNMENT", "An active pump assignment is required.")
+        assignment = assignments.get(line.pump_assignment_id)
+        if (
+            assignment is None
+            or assignment.storage_unit_id != line.storage_unit_id
+            or not pumps[assignment.pump_id].is_active
+            or now < _utc(assignment.starts_at)
+            or (assignment.ends_at is not None and now >= _utc(assignment.ends_at))
+        ):
+            _error(422, "INVALID_FUEL_ASSIGNMENT", "An active pump assignment is required.")
+        pump = pumps[assignment.pump_id]
+        if (
+            line.meter_type_snapshot != pump.meter_type
+            or line.meter_version_snapshot != pump.meter_version
+        ):
+            _error(
+                409, "FUEL_METER_CHANGED", "Pump meter configuration changed; recreate the issue."
+            )
         if line.measurement_method == "meter":
             readings = list(
                 session.scalars(
@@ -303,13 +318,21 @@ def post_issue(
             )
             opening = next((r for r in readings if r.reading_type == "opening"), None)
             closing = next((r for r in readings if r.reading_type == "closing"), None)
-            if (
-                opening is None
-                or closing is None
+            if closing is None or (
+                closing.meter_type_snapshot != pump.meter_type
+                or closing.meter_version != pump.meter_version
                 or closing.delta_litres != line.litres
-                or opening.meter_version != closing.meter_version
-                or opening.meter_type_snapshot != closing.meter_type_snapshot
-                or closing.meter_type_snapshot == "unknown"
+                or (
+                    pump.meter_type == "cumulative"
+                    and (
+                        opening is None
+                        or opening.meter_version != closing.meter_version
+                        or opening.meter_type_snapshot != closing.meter_type_snapshot
+                        or closing.reading - opening.reading != line.litres
+                    )
+                )
+                or (pump.meter_type == "resettable" and closing.reading != line.litres)
+                or pump.meter_type == "unknown"
             ):
                 _error(422, "INVALID_METER_CALCULATION", "Issue requires matching meter readings.")
     issue.status = "posted"
@@ -338,6 +361,32 @@ def post_issue(
         actor_id=actor_id,
         remote_address=remote_address,
         after={"reference": issue.reference},
+    )
+    _commit(session)
+    return issue
+
+
+def cancel_issue(
+    session: Session, issue_id: UUID, reason: str, *, actor_id: UUID, remote_address: str | None
+) -> FuelIssue:
+    issue = _issue(session, issue_id, lock=True)
+    if issue.status != "draft":
+        _error(
+            409,
+            "FUEL_ISSUE_FINALIZED",
+            "Only draft issues can be cancelled; reverse posted movements.",
+        )
+    issue.status = "cancelled"
+    issue.updated_by_id = actor_id
+    _audit(
+        session,
+        action="issue_cancelled",
+        entity_type="fuel_issue",
+        entity_id=issue.id,
+        actor_id=actor_id,
+        remote_address=remote_address,
+        before={"status": "draft"},
+        after={"status": "cancelled", "reason": reason},
     )
     _commit(session)
     return issue

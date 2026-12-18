@@ -72,12 +72,14 @@ also rejects deletion of assignments and issuing through inactive equipment
 or an ineffective assignment. The migration stops for review if existing
 assignment or receipt history already mixes fuel types.
 
-Readings are chronological. For known meters, decreases require a reset with a
-reason; no rollover amount is inferred. Reset and first readings after a meter
-configuration change establish baselines, with no calculated delta. Unknown
-meters have no calculated delta. Changes and readings are audited. Metered issue
-lines require matching opening and closing readings. Older readings created
-before the pump-management migration retain an unknown configuration snapshot.
+Readings are chronological. Cumulative meters require matching opening and
+closing readings; the difference must equal the issued litres. A resettable
+meter's issue closing reading is the volume for that issue, not a difference
+from the previous issue. Standalone decreases require a recorded reset with a
+reason; no rollover amount is inferred. Unknown meters have no calculated
+delta and require manual measurement with a reason. Changes and readings are
+audited. Older readings created before the pump-management migration retain an
+unknown configuration snapshot.
 
 `/receipts` creates a draft with a supplier, delivery reference, fuel type,
 quantity and drum allocations. `POST /receipts/{id}/post` posts all allocations
@@ -95,10 +97,18 @@ without a reliably recorded submission time retain a null value. Procurement
 approval does not change stock. No approval-limit policy currently exists in
 CLZ, so no additional fuel-specific limit is imposed.
 
-Stores can create `/issues`, add `/issues/{id}/lines`,
-record matching pump readings where needed, and post `/issues/{id}/post`.
-Posted issues cannot exceed the remaining approved quantity. Manual
-measurement requires a reason.
+Stores create `/issues` with a driver or operator, add `/issues/{id}/lines`
+with a drum and pump assignment, record pump readings where applicable, then
+confirm via `/issues/{id}/post`. `GET /issues/{id}` includes the approved
+request, pump, meter configuration snapshot and readings. Posted issues cannot
+exceed available stock or the remaining approved quantity. A draft can be
+cancelled with a reason via `/issues/{id}/cancel`; posted movements instead
+require an independently approved reversal.
+
+Existing issues are preserved without inventing operators or meter
+configuration snapshots. Old drafts missing those details must be cancelled
+and recreated before posting. The dispensing migration refuses to discard
+recorded operator or meter snapshot data on downgrade.
 
 `/adjustments` submits openings, adjustments, losses or spillage;
 `/reversals` submits a reversal of one movement. A different user with
