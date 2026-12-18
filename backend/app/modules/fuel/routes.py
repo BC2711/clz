@@ -2,7 +2,8 @@ from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Request, status
-from sqlalchemy import Select, or_, select
+from pydantic import BaseModel, ConfigDict
+from sqlalchemy import Select, func, or_, select
 from sqlalchemy.orm import Session
 
 from app.db.session import get_db
@@ -67,6 +68,7 @@ from app.modules.fuel.schemas import (
     FuelStorageRegister,
     FuelStorageUnitResponse,
     FuelStorageUpdate,
+    FuelTypeCreate,
     FuelTypeResponse,
     FuelTypeThresholdUpdate,
 )
@@ -74,6 +76,7 @@ from app.modules.fuel.service import (
     _audit,
     _commit,
     _error,
+    _flush,
     assign_pump,
     close_assignment,
     get_pump,
@@ -107,6 +110,7 @@ from app.modules.identity.dependencies import (
     require_any_permission,
     require_permission,
 )
+from app.modules.procurement.models import Supplier
 
 router = APIRouter(prefix="/fuel", tags=["fuel management"])
 DatabaseSession = Annotated[Session, Depends(get_db)]
@@ -125,8 +129,31 @@ Offset = Annotated[int, Query(ge=0)]
 Limit = Annotated[int, Query(ge=1, le=200)]
 
 
+class FuelSupplierOption(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    code: str
+    name: str
+
+
 def _remote_address(request: Request) -> str | None:
     return request.client.host if request.client else None
+
+
+@router.get("/supplier-options", response_model=list[FuelSupplierOption])
+def fuel_supplier_options(
+    session: DatabaseSession, actor: FuelManager, offset: Offset = 0, limit: Limit = 100
+) -> list[Supplier]:
+    return list(
+        session.scalars(
+            select(Supplier)
+            .where(Supplier.is_active.is_(True))
+            .order_by(Supplier.code, Supplier.id)
+            .offset(offset)
+            .limit(limit)
+        )
+    )
 
 
 @router.get("/types", response_model=list[FuelTypeResponse])
@@ -142,6 +169,34 @@ def fuel_types(
     ],
 ) -> list[FuelType]:
     return list(session.scalars(select(FuelType).order_by(FuelType.code)))
+
+
+@router.post("/types", response_model=FuelTypeResponse, status_code=status.HTTP_201_CREATED)
+def create_fuel_type(
+    payload: FuelTypeCreate,
+    request: Request,
+    session: DatabaseSession,
+    actor: FuelManager,
+) -> FuelType:
+    code = payload.code.strip().lower()
+    if session.scalar(select(FuelType.id).where(func.lower(FuelType.code) == code)) is not None:
+        _error(409, "FUEL_TYPE_EXISTS", "A fuel type with this code already exists.")
+    fuel_type = FuelType(
+        code=code, name=payload.name.strip(), created_by_id=actor.id, updated_by_id=actor.id
+    )
+    session.add(fuel_type)
+    _flush(session)
+    _audit(
+        session,
+        action="type_created",
+        entity_type="fuel_type",
+        entity_id=fuel_type.id,
+        actor_id=actor.id,
+        remote_address=_remote_address(request),
+        after={"code": fuel_type.code, "name": fuel_type.name},
+    )
+    _commit(session)
+    return fuel_type
 
 
 @router.patch("/types/{fuel_type_id}/threshold", response_model=FuelTypeResponse)

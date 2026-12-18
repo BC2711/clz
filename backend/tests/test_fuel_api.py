@@ -645,6 +645,81 @@ def _headers(client: TestClient, role: RoleCode = RoleCode.STORES) -> dict[str, 
     return {"Authorization": f"Bearer {response.json()['access_token']}"}
 
 
+def test_fuel_form_catalogs_are_minimal_active_and_permission_controlled(fuel_api) -> None:
+    client, engine, ids = fuel_api
+    with Session(engine) as session:
+        session.add_all(
+            [
+                Supplier(code="INACTIVE", name="Inactive", is_active=False),
+                Department(code="INACTIVE", name="Inactive", is_active=False),
+            ]
+        )
+        session.commit()
+    stores = _headers(client)
+    requester = _headers(client, RoleCode.DEPARTMENT_USER)
+    admin = _headers(client, RoleCode.SYSTEM_ADMINISTRATOR)
+    suppliers = client.get("/api/v1/fuel/supplier-options", headers=stores)
+    assert suppliers.status_code == 200
+    assert suppliers.json() == [
+        {"id": str(ids["supplier"]), "code": "FUEL-SUPPLIER", "name": "Fuel supplier"}
+    ]
+    departments = client.get("/api/v1/departments", headers=stores)
+    assert departments.status_code == 200
+    assert departments.json() == [
+        {
+            "id": str(ids["department"]),
+            "code": "FUEL-DEP",
+            "name": "Fuel department",
+            "is_active": True,
+        }
+    ]
+    assert client.get("/api/v1/departments", headers=admin).json() == departments.json()
+    assert client.get("/api/v1/fuel/supplier-options", headers=requester).status_code == 403
+    assert client.get("/api/v1/departments", headers=requester).status_code == 403
+    assert (
+        client.get("/api/v1/departments?include_inactive=true", headers=stores).status_code == 403
+    )
+
+
+def test_fuel_type_registration_is_permission_controlled_and_audited(fuel_api) -> None:
+    client, engine, _ = fuel_api
+    stores = _headers(client)
+    requester = _headers(client, RoleCode.DEPARTMENT_USER)
+    payload = {"code": "  BioDiesel  ", "name": " Biodiesel "}
+    assert client.post("/api/v1/fuel/types", headers=requester, json=payload).status_code == 403
+    created = client.post("/api/v1/fuel/types", headers=stores, json=payload)
+    assert created.status_code == 201
+    assert created.json()["code"] == "biodiesel"
+    assert created.json()["name"] == "Biodiesel"
+    assert client.post("/api/v1/fuel/types", headers=stores, json=payload).status_code == 409
+    with Session(engine) as session:
+        audit = session.scalar(
+            select(AuditLog).where(
+                AuditLog.action == "fuel.type_created",
+                AuditLog.entity_id == UUID(created.json()["id"]),
+            )
+        )
+        assert audit is not None
+
+
+def test_complete_fuel_export_rejects_truncated_results(fuel_api) -> None:
+    client, _, ids = fuel_api
+    stores = _headers(client)
+    _storage(client, stores, ids["diesel"], "EXPORT-ONE")
+    _storage(client, stores, ids["diesel"], "EXPORT-TWO")
+    url = "/api/v1/fuel/reports/stock"
+    incomplete = client.get(
+        url, headers=stores, params={"format": "csv", "limit": 1, "require_complete": True}
+    )
+    assert incomplete.status_code == 422
+    complete = client.get(
+        url, headers=stores, params={"format": "csv", "limit": 2, "require_complete": True}
+    )
+    assert complete.status_code == 200
+    assert "EXPORT-ONE" in complete.text
+    assert "EXPORT-TWO" in complete.text
+
+
 def _storage(client: TestClient, headers: dict[str, str], fuel_id: UUID, code: str) -> dict:
     response = client.post(
         "/api/v1/fuel/storage-units",

@@ -4,7 +4,6 @@ import { PageState } from '../../components/ui/PageState'
 import { useAuth } from '../../context/useAuth'
 import { usePermissions } from '../../context/usePermissions'
 import { fuelApi } from '../../services/api/fuel'
-import { getAllSuppliers } from '../../services/api/procurement'
 import { Feedback, FuelAction, FuelForm, FuelTable } from './FuelShared'
 import { display, isoDateTime, todayLocal } from './fuelUtils'
 import { allPages, useFuelCatalog } from './fuelHooks'
@@ -53,22 +52,19 @@ export function FuelRequests({ approvals = false }: { approvals?: boolean }) {
 }
 
 export function FuelReceipts() {
-  const { hasPermission, hasAnyPermission } = usePermissions()
+  const { hasPermission } = usePermissions()
   const canManage = hasPermission('fuel:manage')
-  const canListSuppliers = hasAnyPermission(['suppliers:read', 'suppliers:manage'])
   const [page, setPage] = useState(0)
   const [lines, setLines] = useState(1)
   const catalog = useFuelCatalog({ types: true, drums: true })
-  const suppliers = useQuery({ queryKey: ['fuel', 'suppliers'], queryFn: ({ signal }) => getAllSuppliers(signal, true), enabled: canManage && canListSuppliers })
+  const suppliers = useQuery({ queryKey: ['fuel', 'suppliers'], queryFn: ({ signal }) => allPages(fuelApi.suppliers, signal), enabled: canManage })
   const query = useQuery({ queryKey: ['fuel', 'receipts', page], queryFn: ({ signal }) => fuelApi.receipts({ offset: page * pageSize, limit: pageSize }, signal) })
   return <>
     <Feedback error={catalog.error || suppliers.error} />
     {canManage && <>
       <FuelForm title="Create delivery receipt" fields={[
         { name: 'reference', label: 'Receipt reference', required: true },
-        canListSuppliers
-          ? { name: 'supplier_id', label: 'Supplier', type: 'select', required: true, options: (suppliers.data ?? []).map((supplier) => option(supplier.id, `${supplier.code} · ${supplier.name}`)), hint: suppliers.isPending ? 'Loading suppliers…' : undefined }
-          : { name: 'supplier_id', label: 'Supplier ID', required: true, hint: 'Use an existing CLZ supplier ID; supplier listing requires supplier permissions.' },
+        { name: 'supplier_id', label: 'Supplier', type: 'select', required: true, options: (suppliers.data ?? []).map((supplier) => option(supplier.id, `${supplier.code} · ${supplier.name}`)), hint: suppliers.isPending ? 'Loading suppliers…' : undefined },
         { name: 'delivery_reference', label: 'Delivery note/reference', required: true },
         { name: 'fuel_type_id', label: 'Fuel type', type: 'select', required: true, options: (catalog.types.data ?? []).filter((type) => type.is_active).map((type) => option(type.id, type.name)) },
         { name: 'litres_received', label: 'Total received litres', type: 'number', min: '0.000001', required: true },

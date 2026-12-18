@@ -3,6 +3,7 @@ import { useQuery } from '@tanstack/react-query'
 import { PageState } from '../../components/ui/PageState'
 import { usePermissions } from '../../context/usePermissions'
 import { fuelApi, type FuelAsset, type FuelDrum, type FuelPump, type FuelType } from '../../services/api/fuel'
+import { getAllDepartments } from '../../services/api/departments'
 import { Feedback, FuelAction, FuelForm, FuelTable } from './FuelShared'
 import { display, isoDateTime, todayLocal } from './fuelUtils'
 import { allPages, useFuelCatalog } from './fuelHooks'
@@ -18,7 +19,11 @@ export function FuelTypes() {
   if (query.isPending) return <PageState kind="loading" />
   if (query.error) return <PageState kind="error" description={query.error.message} />
   return <>
-    <p>Fuel types are maintained by the backend. Type thresholds are defaults for drums without an override.</p>
+    <p>Type thresholds are defaults for drums without an override.</p>
+    {hasPermission('fuel:manage') && <FuelForm title="Register a fuel type" fields={[
+      { name: 'code', label: 'Fuel type code', required: true },
+      { name: 'name', label: 'Fuel type name', required: true },
+    ]} onSubmit={(values) => fuelApi.post('/types', values)} />}
     <section className="transaction-panel"><div className="transaction-table-scroll"><table className="transaction-table">
       <thead><tr><th>CODE</th><th>FUEL TYPE</th><th>DEFAULT THRESHOLD (L)</th><th>STATUS</th><th /></tr></thead>
       <tbody>{query.data.map((item) => <tr key={item.id}><td>{item.code}</td><td>{item.name}</td><td>{display(item.low_stock_threshold_litres)}</td><td>{item.is_active ? 'Active' : 'Inactive'}</td><td>{hasPermission('fuel:manage') && <button className="workflow-table-action" onClick={() => setSelected(item)}>Set threshold</button>}</td></tr>)}</tbody>
@@ -149,19 +154,20 @@ export function FuelAssets({ category }: { category: 'vehicle' | 'boat' }) {
   const [page, setPage] = useState(0)
   const [search, setSearch] = useState('')
   const catalog = useFuelCatalog({ types: true, assets: true })
+  const departments = useQuery({ queryKey: ['departments', 'fuel-catalog'], queryFn: ({ signal }) => getAllDepartments(signal), enabled: canManage })
   const filtered = (catalog.assets.data ?? []).filter((asset) =>
     asset.asset_type === category &&
     `${asset.code} ${asset.name} ${asset.registration_number ?? ''} ${asset.boat_identifier ?? ''}`.toLocaleLowerCase().includes(search.trim().toLocaleLowerCase()),
   )
   const rows = filtered.slice(page * pageSize, (page + 1) * pageSize)
   return <>
-    <Feedback error={catalog.error} />
+    <Feedback error={catalog.error || departments.error} />
     {canManage && <FuelForm key={category} title={`Register ${category}`} fields={[
       { name: 'code', label: 'Asset code', required: true },
       { name: 'name', label: 'Description', required: true },
       { name: 'identifier', label: category === 'vehicle' ? 'Vehicle registration' : 'Boat identifier', required: true },
       ...(category === 'boat' ? [{ name: 'engine', label: 'Engine identifier' }] : []),
-      { name: 'department_id', label: 'Department ID', required: true, hint: 'Use an existing CLZ department ID.' },
+      { name: 'department_id', label: 'Department', type: 'select', required: true, options: (departments.data ?? []).map((department) => option(department.id, `${department.code} · ${department.name}`)), hint: departments.isPending ? 'Loading departments…' : undefined },
     ]} onSubmit={(v) => fuelApi.post('/assets', { code: v.code, name: v.name, asset_type: category, department_id: v.department_id, ...(category === 'vehicle' ? { registration_number: v.identifier } : { boat_identifier: v.identifier, engine_identifier: optional(v.engine) }) })} />}
     {catalog.loading ? <PageState kind="loading" /> : catalog.error ? null : <section className="transaction-panel">
       <label className="workflow-field fuel-search"><span>Search assets</span><input value={search} onChange={(event) => { setSearch(event.target.value); setPage(0) }} /></label>
@@ -174,7 +180,7 @@ export function FuelAssets({ category }: { category: 'vehicle' | 'boat' }) {
       { name: 'name', label: 'Description', required: true, initial: selected.name },
       { name: 'identifier', label: category === 'vehicle' ? 'Registration' : 'Boat identifier', required: true, initial: (category === 'vehicle' ? selected.registration_number : selected.boat_identifier) ?? '' },
       ...(category === 'boat' ? [{ name: 'engine', label: 'Engine identifier', initial: selected.engine_identifier ?? '' }] : []),
-      { name: 'department_id', label: 'Department ID', required: true, initial: selected.department_id ?? '' },
+      { name: 'department_id', label: 'Department', type: 'select', required: true, initial: selected.department_id ?? '', options: (departments.data ?? []).map((department) => option(department.id, `${department.code} · ${department.name}`)) },
     ]} onSubmit={async (v) => { const result = await fuelApi.patch<FuelAsset>(`/assets/${selected.id}`, { name: v.name, department_id: v.department_id, ...(category === 'vehicle' ? { registration_number: v.identifier } : { boat_identifier: v.identifier, engine_identifier: optional(v.engine) }) }); setSelected(result) }} />}
     {selected && canManage && <FuelAction label={selected.is_active ? 'Deactivate asset' : 'Activate asset'} confirm={`Change status of ${selected.code}?`} action={async () => { const result = await fuelApi.patch<FuelAsset>(`/assets/${selected.id}`, { is_active: !selected.is_active }); setSelected(result) }} />}
     {selected && canRead && <>

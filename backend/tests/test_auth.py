@@ -126,6 +126,42 @@ def _authorization(token: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {token}"}
 
 
+def test_department_catalog_management_is_audited_and_restricted(
+    identity_api: tuple[TestClient, dict[str, UUID], Engine],
+) -> None:
+    client, _, engine = identity_api
+    admin = _authorization(_login(client, "system_administrator.user"))
+    department_user = _authorization(_login(client, "department_user.user"))
+    payload = {"code": " ops ", "name": " Operations "}
+    assert (
+        client.post("/api/v1/departments", headers=department_user, json=payload).status_code == 403
+    )
+    created = client.post("/api/v1/departments", headers=admin, json=payload)
+    assert created.status_code == 201
+    department = created.json()
+    assert department["code"] == "OPS"
+    assert department["name"] == "Operations"
+    assert client.post("/api/v1/departments", headers=admin, json=payload).status_code == 409
+    update = client.put(
+        f"/api/v1/departments/{department['id']}",
+        headers=admin,
+        json={"code": "OPS", "name": "Field ops", "is_active": False},
+    )
+    assert update.status_code == 200
+    assert not update.json()["is_active"]
+    active = client.get("/api/v1/departments", headers=admin).json()
+    all_departments = client.get("/api/v1/departments?include_inactive=true", headers=admin).json()
+    assert department["id"] not in [row["id"] for row in active]
+    assert department["id"] in [row["id"] for row in all_departments]
+    with Session(engine) as session:
+        actions = set(
+            session.scalars(
+                select(AuditLog.action).where(AuditLog.entity_id == UUID(department["id"]))
+            )
+        )
+        assert {"department.created", "department.updated"} <= actions
+
+
 def test_login_current_user_and_expiry(
     identity_api: tuple[TestClient, dict[str, UUID], Engine],
 ) -> None:

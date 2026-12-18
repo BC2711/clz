@@ -555,6 +555,46 @@ def test_department_user_can_search_but_cannot_manage_or_read_balances(
     assert denied_balances.status_code == 403
 
 
+def test_procurement_can_search_purchase_items_without_unrestricted_inventory_access(
+    inventory_api: tuple[TestClient, dict[str, UUID], Engine],
+) -> None:
+    client, _, _ = inventory_api
+    stores = _token(client, RoleCode.STORES)
+    procurement = _token(client, RoleCode.PROCUREMENT)
+    finance = _token(client, RoleCode.FINANCE)
+    _, unit_id, _ = _catalog(client, stores)
+    created = client.post(
+        "/api/v1/inventory/items",
+        headers=_headers(stores),
+        json={"part_number": "BUY-001", "name": "Purchase item", "unit_id": unit_id},
+    )
+    assert created.status_code == 201
+    item_id = created.json()["id"]
+
+    search = client.get(
+        "/api/v1/inventory/items",
+        headers=_headers(procurement),
+        params={"search": "BUY-001"},
+    )
+    assert search.status_code == 200
+    assert [item["id"] for item in search.json()["items"]] == [item_id]
+    assert (
+        client.get(f"/api/v1/inventory/items/{item_id}", headers=_headers(procurement)).status_code
+        == 200
+    )
+    assert client.get("/api/v1/inventory/items", headers=_headers(procurement)).status_code == 403
+    assert (
+        client.get("/api/v1/inventory/stock-balances", headers=_headers(procurement)).status_code
+        == 403
+    )
+    assert (
+        client.get(
+            "/api/v1/inventory/items", headers=_headers(finance), params={"search": "BUY"}
+        ).status_code
+        == 403
+    )
+
+
 def test_category_parent_cycle_is_rejected(
     inventory_api: tuple[TestClient, dict[str, UUID], Engine],
 ) -> None:
@@ -645,6 +685,9 @@ def test_replenishment_requires_configured_formula_and_includes_zero_stock(
     )
     assert configured.status_code == 200
     assert invalid_formula.status_code == 422
+    formula = client.get("/api/v1/inventory/reorder-formula", headers=_headers(administrator_token))
+    assert formula.status_code == 200
+    assert formula.json()["expression"] == "max(0, minimum_level - current_quantity)"
 
     low_stock = client.get(
         "/api/v1/inventory/stock-balances/low-stock",

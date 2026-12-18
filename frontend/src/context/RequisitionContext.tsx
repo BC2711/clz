@@ -150,7 +150,7 @@ export function RequisitionProvider({ children }: { children: ReactNode }) {
   const pendingApprovalQuery = useQuery({
     queryKey: ['requisitions', 'pending-approval', user?.id],
     queryFn: ({ signal }) => getPendingRequisitions(signal),
-    enabled: hasPermission('requisitions:approve'),
+    enabled: hasPermission('requisitions:review'),
   })
   const requisitions = useMemo(
     () => (requisitionsQuery.data ?? []).map(mapRequisition),
@@ -336,7 +336,7 @@ export function RequisitionProvider({ children }: { children: ReactNode }) {
       pendingApprovalRequisitions,
       isLoading:
         (canReadRequisitions && requisitionsQuery.isPending) ||
-        (hasPermission('requisitions:approve') && pendingApprovalQuery.isPending),
+        (hasPermission('requisitions:review') && pendingApprovalQuery.isPending),
       error: requisitionsQuery.error ?? pendingApprovalQuery.error,
       saveDraft,
       submitRequisition,

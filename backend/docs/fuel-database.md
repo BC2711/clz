@@ -57,7 +57,8 @@ Storage and pump APIs are available under `/api/v1/fuel`: `/types`,
 `offset` and `limit`. Stores and System Administrator initially receive
 `fuel:read` and `fuel:manage`; role grants remain configurable.
 
-Use `POST` to register storage units, pumps, assignments and readings; use
+Use `POST /types` to register fuel types and `POST` to register storage units,
+pumps, assignments and readings; use
 `PATCH` on a storage unit or pump to update its details or `is_active` status.
 Close an open assignment with `POST /pumps/{pump_id}/assignments/{id}/close`.
 Readings and assignments require timezone-aware timestamps. A meter type
@@ -214,6 +215,12 @@ aggregate issue reports. User activity additionally requires `audit_logs:read`,
 and its exports require `audit_logs:export`; its entries include fuel approval
 decision audit details. Report generation and denied audit-report access are
 audited.
+
+The report UI exports all records matching the server-side filters, up to 5,000
+rows. Refine filters for larger reports. Its local page search applies only to
+the current page and must be cleared before export. API clients may set
+`require_complete=true` for a non-JSON export to reject truncated results;
+without it the existing offset/limit export behavior is unchanged.
 
 The application posts source documents and movements in one transaction.
 Unlike receipts, the database does not independently check completeness of

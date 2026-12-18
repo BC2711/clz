@@ -75,12 +75,18 @@ CatalogReader = Annotated[
 ]
 ItemReader = Annotated[
     AuthenticatedUser,
-    Depends(require_any_permission("inventory:read", "inventory:search")),
+    Depends(
+        require_any_permission("inventory:read", "inventory:search", "purchase_requests:manage")
+    ),
 ]
 StockReader = Annotated[AuthenticatedUser, Depends(require_permission("inventory:read"))]
 LowStockReader = Annotated[
     AuthenticatedUser,
     Depends(require_any_permission("inventory:read", "low_stock:read")),
+]
+ReorderFormulaReader = Annotated[
+    AuthenticatedUser,
+    Depends(require_any_permission("inventory:read", "low_stock:read", "settings:manage")),
 ]
 ConventionReader = Annotated[
     AuthenticatedUser,
@@ -258,7 +264,7 @@ def get_items(
 def get_item_details(
     item_id: UUID,
     session: DatabaseSession,
-    _: CatalogReader,
+    _: ItemReader,
 ) -> Item:
     return get_item(session, item_id)
 
@@ -764,7 +770,7 @@ def get_low_stock_items(
 )
 def read_reorder_formula(
     session: DatabaseSession,
-    _: LowStockReader,
+    _: ReorderFormulaReader,
 ) -> ReorderFormula:
     return get_reorder_formula(session)
 

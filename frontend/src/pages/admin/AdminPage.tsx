@@ -20,9 +20,9 @@ import {
   exportAuditLogs,
   getAllAuditLogs,
 } from '../../services/api/auditLogs'
-import { getDepartment } from '../../services/api/departments'
+import { getAllDepartments, saveDepartment } from '../../services/api/departments'
 import { saveBlob } from '../../services/reports/csv'
-import type { DepartmentRecord } from '../../services/api/departments'
+import type { DepartmentCatalogRecord } from '../../services/api/departments'
 import {
   createInventoryBinLocation,
   createInventoryCategory,
@@ -62,7 +62,7 @@ const screens: Record<string, AdminScreen> = {
   },
   '/departments': {
     title: 'Departments',
-    description: 'View active departments assigned to your account.',
+    description: 'Manage the department catalog.',
     permission: 'departments:manage',
     supported: true,
   },
@@ -93,7 +93,7 @@ const screens: Record<string, AdminScreen> = {
   '/settings': {
     title: 'Inventory settings',
     description: 'Configure the backend reorder formula and inventory identifier conventions.',
-    permission: 'inventory:manage',
+    permission: 'settings:manage',
     supported: true,
   },
   '/audit-logs': {
@@ -237,6 +237,8 @@ export function AdminPage() {
   const [assignmentUser, setAssignmentUser] = useState<AdminUserRecord | null>(null)
   const [roleCodes, setRoleCodes] = useState<string[]>([])
   const [departmentIds, setDepartmentIds] = useState('')
+  const [editingDepartment, setEditingDepartment] = useState<DepartmentCatalogRecord | null>(null)
+  const [departmentForm, setDepartmentForm] = useState({ code: '', name: '', is_active: true })
   const [resetUser, setResetUser] = useState<AdminUserRecord | null>(null)
   const [newPassword, setNewPassword] = useState('')
   const [reorderExpression, setReorderExpression] = useState<string>()
@@ -258,15 +260,12 @@ export function AdminPage() {
     queryFn: ({ signal }) => getAllAuditLogs({}, signal),
     enabled: location.pathname === '/audit-logs' && Boolean(user?.permissions.includes('audit_logs:read')),
   })
-  const assignedDepartmentIds = user?.department_ids ?? []
   const departmentsQuery = useQuery({
-    queryKey: ['departments', assignedDepartmentIds],
-    queryFn: async ({ signal }) =>
-      Promise.all(assignedDepartmentIds.map((id) => getDepartment(id, signal))),
+    queryKey: ['departments', 'catalog'],
+    queryFn: ({ signal }) => getAllDepartments(signal, true),
     enabled:
       location.pathname === '/departments' &&
-      Boolean(user?.permissions.includes('departments:manage')) &&
-      assignedDepartmentIds.length > 0,
+      Boolean(user?.permissions.includes('departments:manage')),
   })
   const storesQuery = useQuery({
     queryKey: ['inventory', 'stores', 'admin'],
@@ -356,6 +355,17 @@ export function AdminPage() {
       await queryClient.invalidateQueries({ queryKey: ['admin-users'] })
       setMessage('Department assignments replaced.')
       setAssignmentUser(null)
+      setError('')
+    },
+    onError: (cause: Error) => setError(cause.message),
+  })
+  const departmentCatalogMutation = useMutation({
+    mutationFn: () => saveDepartment(departmentForm, editingDepartment?.id),
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: ['departments'] })
+      setEditingDepartment(null)
+      setDepartmentForm({ code: '', name: '', is_active: true })
+      setMessage('Department saved.')
       setError('')
     },
     onError: (cause: Error) => setError(cause.message),
@@ -648,19 +658,21 @@ export function AdminPage() {
         <section className="transaction-panel">
           <div className="transaction-panel-heading">
             <div>
-              <span className="transaction-kicker">ASSIGNED DEPARTMENTS</span>
+              <span className="transaction-kicker">DEPARTMENT CATALOG</span>
               <h2>{departmentsQuery.data?.length ?? 0} departments</h2>
             </div>
           </div>
           {departmentsQuery.data?.length ? (
             <div className="transaction-table-scroll">
               <table className="transaction-table">
-                <thead><tr><th>Code</th><th>Department</th></tr></thead>
+                <thead><tr><th>Code</th><th>Department</th><th>Status</th><th>Action</th></tr></thead>
                 <tbody>
-                  {departmentsQuery.data.map((department: DepartmentRecord) => (
+                  {departmentsQuery.data.map((department: DepartmentCatalogRecord) => (
                     <tr key={department.id}>
                       <td><strong>{department.code}</strong></td>
                       <td>{department.name}</td>
+                      <td>{department.is_active ? 'Active' : 'Inactive'}</td>
+                      <td><button className="workflow-table-action" type="button" onClick={() => { setEditingDepartment(department); setDepartmentForm({ code: department.code, name: department.name, is_active: department.is_active }) }}>Edit</button></td>
                     </tr>
                   ))}
                 </tbody>
@@ -669,10 +681,18 @@ export function AdminPage() {
           ) : (
             <PageState
               kind="empty"
-              title="No departments assigned"
-              description="Department catalog listing and editing are not available through the backend API."
+              title="No departments"
             />
           )}
+          <form onSubmit={(event) => { event.preventDefault(); departmentCatalogMutation.mutate() }}>
+            <h3>{editingDepartment ? 'Edit department' : 'Create department'}</h3>
+            <div className="transaction-form-grid">
+              <label className="workflow-field"><span>Code</span><input required maxLength={100} value={departmentForm.code} onChange={(event) => setDepartmentForm((form) => ({ ...form, code: event.target.value }))} /></label>
+              <label className="workflow-field"><span>Name</span><input required maxLength={200} value={departmentForm.name} onChange={(event) => setDepartmentForm((form) => ({ ...form, name: event.target.value }))} /></label>
+              {editingDepartment && <label className="workflow-field"><span>Status</span><select value={departmentForm.is_active ? 'active' : 'inactive'} onChange={(event) => setDepartmentForm((form) => ({ ...form, is_active: event.target.value === 'active' }))}><option value="active">Active</option><option value="inactive">Inactive</option></select><small>Inactive departments are excluded from active assignments and selection lists.</small></label>}
+            </div>
+            <div className="admin-form-actions"><button className="inventory-button inventory-button--primary" disabled={departmentCatalogMutation.isPending} type="submit">Save department</button>{editingDepartment && <button className="inventory-button inventory-button--secondary" type="button" onClick={() => { setEditingDepartment(null); setDepartmentForm({ code: '', name: '', is_active: true }) }}>Cancel</button>}</div>
+          </form>
         </section>
       )}
 
@@ -734,7 +754,7 @@ export function AdminPage() {
             }}
           >
             <div className="transaction-panel-heading"><div><span className="transaction-kicker">REORDER FORMULA</span><h2>Suggested reorder quantity</h2></div></div>
-            <label><span>Expression</span><input value={reorderExpression ?? reorderFormulaQuery.data?.expression ?? ''} onChange={(event) => setReorderExpression(event.target.value)} placeholder="Leave blank to use backend default" /></label>
+            <label><span>Expression</span><input value={reorderExpression ?? reorderFormulaQuery.data?.expression ?? ''} onChange={(event) => setReorderExpression(event.target.value)} placeholder="Enter an approved reorder formula" /><small>Without a configured formula, the replenishment report is unavailable.</small></label>
             <div className="admin-form-actions"><button className="inventory-button inventory-button--primary" type="submit" disabled={reorderFormulaMutation.isPending}>{reorderFormulaMutation.isPending ? 'Saving…' : 'Save formula'}</button></div>
           </form>
           <form

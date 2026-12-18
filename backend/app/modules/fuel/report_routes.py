@@ -56,6 +56,7 @@ def report(
     export_format: Annotated[ReportFormat, Query(alias="format")] = "json",
     offset: Annotated[int, Query(ge=0)] = 0,
     limit: Annotated[int, Query(ge=1, le=5000)] = 100,
+    require_complete: bool = False,
 ) -> FuelReportResponse | Response:
     if not (
         {"fuel:read", "fuel:manage"}.intersection(actor.permissions)
@@ -105,6 +106,14 @@ def report(
         raise HTTPException(
             status_code=422, detail={"code": "INVALID_REPORT_FILTER", "message": str(exc)}
         ) from exc
+    if export_format != "json" and require_complete and (offset != 0 or len(rows) != total):
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": "REPORT_EXPORT_INCOMPLETE",
+                "message": "The report exceeds the export limit; narrow the filters and retry.",
+            },
+        )
     content = b""
     media_type = ""
     if export_format == "csv":

@@ -109,11 +109,19 @@ export function FuelReports({ history = false }: { history?: boolean }) {
   }
   async function download(format: 'csv' | 'xlsx' | 'pdf') {
     setError(null)
+    if (search.trim()) {
+      setError(new Error('Clear the page search before exporting; it only filters the visible page.'))
+      return
+    }
+    if ((query.data?.total ?? 0) > 5000) {
+      setError(new Error('This report exceeds 5,000 records. Narrow the report filters before exporting.'))
+      return
+    }
     setExporting(true)
-    try { await downloadFuelReport(name, params, format) } catch (requestError) { setError(requestError) } finally { setExporting(false) }
+    try { await downloadFuelReport(name, { ...params, offset: 0, limit: 5000, require_complete: 'true' }, format) } catch (requestError) { setError(requestError) } finally { setExporting(false) }
   }
   return <>
-    <p>Reports use posted ledger movements. Fuel issued is not fuel consumed; consumption reports use separately measured evidence. Downloads include the selected page before the local page search.</p>
+    <p>Reports use posted ledger movements. Fuel issued is not fuel consumed; consumption reports use separately measured evidence. Downloads include all records matching the report filters, up to 5,000. Page search only filters the visible page and must be cleared before export.</p>
     <Feedback error={catalog.error} />
     <div className="transaction-form-grid">
       {!history && <label className="workflow-field"><span>Report</span><select value={name} onChange={(event) => { setName(event.target.value as ReportName); setFilters({}); setPage(0); setSearch('') }}>{permittedReports.map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>}

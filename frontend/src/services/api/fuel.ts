@@ -191,6 +191,8 @@ const get = <T>(path: string, signal?: AbortSignal) =>
 export const fuelApi = {
   dashboard: (signal?: AbortSignal) => get<FuelDashboard>('/dashboard', signal),
   types: (signal?: AbortSignal) => list<FuelType>('/types', {}, signal),
+  suppliers: (params: FuelFilters = {}, signal?: AbortSignal) =>
+    list<{ id: string; code: string; name: string }>('/supplier-options', params, signal),
   drums: (params: FuelFilters = {}, signal?: AbortSignal) => list<FuelDrum>('/storage-units', params, signal),
   drum: (id: string, signal?: AbortSignal) => get<FuelDrum>(`/storage-units/${encodeURIComponent(id)}`, signal),
   movements: (id: string, params: FuelFilters = {}, signal?: AbortSignal) =>

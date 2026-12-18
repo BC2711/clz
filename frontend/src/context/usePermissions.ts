@@ -76,10 +76,10 @@ const reportWorkspacePermissions = [
 
 const routePermissions: Record<string, readonly string[]> = {
   '/inventory': ['inventory:read', 'inventory:search'],
-  '/categories': ['inventory:read', 'inventory:search', 'inventory:manage'],
-  '/stores': ['inventory:read', 'inventory:search', 'inventory:manage'],
-  '/bin-locations': ['inventory:read', 'inventory:search', 'inventory:manage'],
-  '/units': ['inventory:read', 'inventory:search', 'inventory:manage'],
+  '/categories': ['inventory:manage'],
+  '/stores': ['inventory:manage'],
+  '/bin-locations': ['inventory:manage'],
+  '/units': ['inventory:manage'],
   '/goods-receiving': ['goods_receiving:manage'],
   '/requisitions': [
     'requisitions:read',
